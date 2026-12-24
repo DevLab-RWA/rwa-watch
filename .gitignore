@@ -1,0 +1,11 @@
+/rwa-watch
+/.deps/
+/dist/
+/config.yaml
+*.db
+*.db.lock
+*.test
+*.out
+/internal/e2e/contracts/out/
+/internal/e2e/contracts/cache/
+/internal/e2e/contracts/broadcast/

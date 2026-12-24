@@ -1,0 +1,27 @@
+# Copy this file to config.yaml and change it. ${NAME} is replaced by the environment variable NAME.
+
+state: rwa-watch.db
+
+targets:
+  - name: USDC
+    chainId: 1
+    address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+    rpc: "https://mainnet.infura.io/v3/${INFURA_API_KEY}"
+    interval: 1h # full check
+    poll: 5m # look for events that should not wait for the full check
+    notify: [stdout]
+
+# To get events in a channel, add the recipient here and its name to notify.
+#
+# recipients:
+#   team:
+#     type: slack
+#     url: "${SLACK_WEBHOOK_URL}"
+#   phone:
+#     type: telegram
+#     token: "${TELEGRAM_BOT_TOKEN}"
+#     chat: "123456789"
+#   server:
+#     type: webhook
+#     url: "https://example.com/hook"
+#     secret: "${WEBHOOK_SECRET}"

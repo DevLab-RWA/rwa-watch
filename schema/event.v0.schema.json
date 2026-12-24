@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/DevLab-RWA/rwa-watch/main/schema/event.v0.schema.json",
+  "title": "rwa-watch event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "target",
+    "rule",
+    "severity",
+    "subject",
+    "block",
+    "observedAt",
+    "summary",
+    "before",
+    "after",
+    "evidence"
+  ],
+  "properties": {
+    "schema": {
+      "const": "rwa-watch/event/v0"
+    },
+    "id": {
+      "$ref": "#/$defs/hash",
+      "description": "The same change always has the same ID"
+    },
+    "target": {
+      "type": "string",
+      "description": "Name of the target in the settings"
+    },
+    "rule": {
+      "enum": [
+        "role-change",
+        "signer-change",
+        "upgrade",
+        "enforcement",
+        "auditor-change",
+        "supply-attestation",
+        "supply-reserve",
+        "oracle-stale",
+        "oracle-deviation",
+        "redemption-sla",
+        "allowlist-freshness",
+        "disclosure-change",
+        "test"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "medium",
+        "high"
+      ]
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chainId",
+        "address"
+      ],
+      "properties": {
+        "chainId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "address": {
+          "$ref": "#/$defs/address"
+        }
+      }
+    },
+    "block": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time of the block"
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 2003
+    },
+    "before": {
+      "type": "object",
+      "description": "What was known before; the fields depend on the rule"
+    },
+    "after": {
+      "type": "object",
+      "description": "What is known now; the fields depend on the rule"
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/$defs/evidence"
+      }
+    },
+    "withdraws": {
+      "$ref": "#/$defs/hash",
+      "description": "ID of the event that a chain reorganization made void"
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "address": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^0x([0-9a-f]{2})*$"
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "to",
+        "input",
+        "output",
+        "block"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "call",
+            "code",
+            "storage",
+            "log"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/address"
+        },
+        "to": {
+          "$ref": "#/$defs/address"
+        },
+        "input": {
+          "$ref": "#/$defs/hex"
+        },
+        "output": {
+          "$ref": "#/$defs/hex"
+        },
+        "reverted": {
+          "type": "boolean"
+        },
+        "block": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
