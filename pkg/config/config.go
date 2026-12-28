@@ -38,24 +38,31 @@ const (
 	DisclosureChange   = "disclosure-change"
 )
 
+// Types of a target
+const (
+	Token    = "token"
+	Contract = "contract" // any other contract, for example a vault or a list of roles
+)
+
 // Rules lists every rule in the order it runs, with the settings it accepts
 var Rules = []struct {
-	Name    string
-	Default bool // on without being named in the file
-	Params  []string
+	Name     string
+	Default  bool // on without being named in the file
+	Params   []string
+	Contract bool // works for contracts that are not tokens
 }{
-	{RoleChange, true, nil},
-	{SignerChange, true, nil},
-	{Upgrade, true, nil},
-	{Enforcement, true, nil},
-	{AuditorChange, true, nil},
-	{SupplyAttestation, true, nil},
-	{SupplyReserve, false, []string{"reserveFeed"}},
-	{OracleStale, false, []string{"feed", "calendar", "maxAge", "grace"}},
-	{OracleDeviation, false, []string{"feed", "secondFeed", "maxDeviationBps"}},
-	{RedemptionSLA, true, []string{"calendar"}},
-	{AllowlistFreshness, true, []string{"maxQuiet"}},
-	{DisclosureChange, true, []string{"fetch"}},
+	{RoleChange, true, nil, true},
+	{SignerChange, true, nil, true},
+	{Upgrade, true, nil, true},
+	{Enforcement, true, nil, false},
+	{AuditorChange, true, nil, false},
+	{SupplyAttestation, true, nil, false},
+	{SupplyReserve, false, []string{"reserveFeed"}, false},
+	{OracleStale, false, []string{"feed", "calendar", "maxAge", "grace"}, false},
+	{OracleDeviation, false, []string{"feed", "secondFeed", "maxDeviationBps"}, false},
+	{RedemptionSLA, true, []string{"calendar"}, false},
+	{AllowlistFreshness, true, []string{"maxQuiet"}, false},
+	{DisclosureChange, true, []string{"fetch"}, false},
 }
 
 // Duration is written as 90s, 10m, 24h or 5d
@@ -102,9 +109,10 @@ type Recipient struct {
 	Secret string `yaml:"secret"`
 }
 
-// Target is one token to watch
+// Target is one token or other contract to watch
 type Target struct {
 	Name          string               `yaml:"name"`
+	Type          string               `yaml:"type"`
 	ChainID       uint64               `yaml:"chainId"`
 	Address       string               `yaml:"address"`
 	RPC           string               `yaml:"rpc"`
@@ -255,7 +263,7 @@ func (l *loader) check(c *Config) {
 		}
 	}
 	if len(c.Targets) == 0 {
-		l.fail([]any{"targets"}, "targets needs at least one token")
+		l.fail([]any{"targets"}, "targets needs at least one token or contract")
 	}
 	seen := map[string]bool{}
 	for i := range c.Targets {
@@ -324,6 +332,11 @@ func (l *loader) target(t *Target, c *Config, calendars map[string]*calendar.Cal
 	if t.Name == "" {
 		t.Name = t.Address
 	}
+	if t.Type == "" {
+		t.Type = Token
+	} else if t.Type != Token && t.Type != Contract {
+		l.fail(at(path, "type"), "type must be token or contract")
+	}
 	if t.ChainID == 0 {
 		l.fail(at(path, "chainId"), "chainId is required, for example 1 for Ethereum")
 	}
@@ -357,7 +370,9 @@ func (l *loader) target(t *Target, c *Config, calendars map[string]*calendar.Cal
 		}
 	}
 	if t.Disclosure != "" {
-		if err := l.settlement(t); err != nil {
+		if t.Type == Contract {
+			l.fail(at(path, "disclosure"), "disclosure works only for tokens")
+		} else if err := l.settlement(t); err != nil {
 			l.fail(at(path, "disclosure"), "%v", err)
 		}
 	}
@@ -395,6 +410,12 @@ func (l *loader) rules(t *Target, calendars map[string]*calendar.Calendar, path 
 		}
 		var p Params
 		rule := at(path, known.Name)
+		if t.Type == Contract && !known.Contract {
+			if named {
+				l.fail(rule, "%s works only for tokens", known.Name)
+			}
+			continue
+		}
 		if on := n.Kind == 0 || n.Kind == yaml.ScalarNode && (n.Value == "on" || n.Value == "true" || n.Tag == "!!null"); !on {
 			if n.Kind != yaml.MappingNode {
 				l.fail(rule, "%s must be on, off or a list of settings", known.Name)

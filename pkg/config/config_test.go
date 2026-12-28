@@ -66,6 +66,19 @@ recipients:
 	}
 }
 
+func TestContract(t *testing.T) {
+	c, err := load(t, target+"    type: contract\n    rules: {enforcement: off, signer-change: off}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := c.Targets[0].Rules
+	_, roles := rules[RoleChange]
+	_, code := rules[Upgrade]
+	if len(rules) != 2 || !roles || !code {
+		t.Errorf("%+v", rules)
+	}
+}
+
 func TestExample(t *testing.T) {
 	if _, err := Load("../../config.example.yaml", func(string) (string, bool) { return "https://example.com/x", true }); err != nil {
 		t.Error(err)
@@ -74,29 +87,32 @@ func TestExample(t *testing.T) {
 
 func TestErrorsNameTheLine(t *testing.T) {
 	for name, c := range map[string][2]string{
-		"empty":              {"", "empty"},
-		"no targets":         {"state: x.db\n", "at least one token"},
-		"unknown key":        {"targts: []\n", "line 1: field targts not found"},
-		"bad address":        {strings.Replace(target, "0xA0b8", "0xa0b8", 1), "line 5: "},
-		"missing variable":   {strings.Replace(target, "KEY", "NOPE", 1), "line 6: the environment variable NOPE is not set"},
-		"no chain":           {strings.Replace(target, "chainId: 1", "chainId: 0", 1), "line 4: chainId is required"},
-		"bad duration":       {target + "    interval: soon\n", "line 7: \"soon\" is not a duration"},
-		"poll over interval": {target + "    interval: 1m\n    poll: 5m\n", "line 8: poll must be"},
-		"confirmations":      {target + "    confirmations: safe\n", "line 7: confirmations must be"},
-		"no recipient":       {target + "    notify: [team]\n", "line 7: there is no recipient \"team\""},
-		"unknown rule":       {target + "    rules:\n      role-changes: on\n", "line 8: there is no rule role-changes"},
-		"unknown setting":    {target + "    rules:\n      upgrade: {maxAge: 1h}\n", "line 8: upgrade has no setting maxAge"},
-		"missing setting":    {target + "    rules:\n      supply-reserve: on\n", "line 8: supply-reserve needs reserveFeed"},
-		"unknown calendar":   {target + "    rules:\n      oracle-stale:\n        calendar: nyse\n", "line 9: there is no calendar \"nyse\""},
-		"secret in the file": {target + "recipients:\n  t: {type: telegram, token: \"1:a\", chat: \"5\"}\n", "line 8: keep token out of the file"},
-		"slack in the file":  {target + "recipients:\n  t: {type: slack, url: \"https://hooks.slack.com/x\"}\n", "line 8: keep url out of the file"},
-		"webhook, no secret": {target + "recipients:\n  t: {type: webhook, url: \"${HOOK}\"}\n", "webhook needs secret"},
-		"unknown type":       {target + "recipients:\n  t: {type: mail}\n", "line 8: type must be"},
-		"setting of another": {target + "recipients:\n  t: {type: stdout, chat: a}\n", "line 8: stdout has no setting chat"},
-		"name used twice":    {target + strings.TrimPrefix(target, "\ntargets:\n"), "used twice"},
-		"missing disclosure": {target + "    disclosure: none.json\n", "line 7: "},
-		"grace, no publish":  {target + "    rules:\n      oracle-stale: {grace: 1h}\n", "line 8: grace needs"},
-		"two documents":      {target + "---\na: 1\n", "more than one"},
+		"empty":               {"", "empty"},
+		"no targets":          {"state: x.db\n", "at least one token"},
+		"unknown key":         {"targts: []\n", "line 1: field targts not found"},
+		"bad address":         {strings.Replace(target, "0xA0b8", "0xa0b8", 1), "line 5: "},
+		"missing variable":    {strings.Replace(target, "KEY", "NOPE", 1), "line 6: the environment variable NOPE is not set"},
+		"no chain":            {strings.Replace(target, "chainId: 1", "chainId: 0", 1), "line 4: chainId is required"},
+		"bad duration":        {target + "    interval: soon\n", "line 7: \"soon\" is not a duration"},
+		"poll over interval":  {target + "    interval: 1m\n    poll: 5m\n", "line 8: poll must be"},
+		"confirmations":       {target + "    confirmations: safe\n", "line 7: confirmations must be"},
+		"no recipient":        {target + "    notify: [team]\n", "line 7: there is no recipient \"team\""},
+		"unknown rule":        {target + "    rules:\n      role-changes: on\n", "line 8: there is no rule role-changes"},
+		"unknown setting":     {target + "    rules:\n      upgrade: {maxAge: 1h}\n", "line 8: upgrade has no setting maxAge"},
+		"missing setting":     {target + "    rules:\n      supply-reserve: on\n", "line 8: supply-reserve needs reserveFeed"},
+		"unknown calendar":    {target + "    rules:\n      oracle-stale:\n        calendar: nyse\n", "line 9: there is no calendar \"nyse\""},
+		"secret in the file":  {target + "recipients:\n  t: {type: telegram, token: \"1:a\", chat: \"5\"}\n", "line 8: keep token out of the file"},
+		"slack in the file":   {target + "recipients:\n  t: {type: slack, url: \"https://hooks.slack.com/x\"}\n", "line 8: keep url out of the file"},
+		"webhook, no secret":  {target + "recipients:\n  t: {type: webhook, url: \"${HOOK}\"}\n", "webhook needs secret"},
+		"unknown type":        {target + "recipients:\n  t: {type: mail}\n", "line 8: type must be"},
+		"setting of another":  {target + "recipients:\n  t: {type: stdout, chat: a}\n", "line 8: stdout has no setting chat"},
+		"name used twice":     {target + strings.TrimPrefix(target, "\ntargets:\n"), "used twice"},
+		"missing disclosure":  {target + "    disclosure: none.json\n", "line 7: "},
+		"grace, no publish":   {target + "    rules:\n      oracle-stale: {grace: 1h}\n", "line 8: grace needs"},
+		"unknown target type": {target + "    type: vault\n", "line 7: type must be token or contract"},
+		"rule for tokens":     {target + "    type: contract\n    rules:\n      enforcement: on\n", "line 9: enforcement works only for tokens"},
+		"terms of a contract": {target + "    type: contract\n    disclosure: a.json\n", "line 8: disclosure works only for tokens"},
+		"two documents":       {target + "---\na: 1\n", "more than one"},
 	} {
 		if _, err := load(t, c[0]); err == nil || !strings.Contains(err.Error(), c[1]) {
 			t.Errorf("%s: %v", name, err)

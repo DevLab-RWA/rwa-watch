@@ -1,7 +1,8 @@
 # rwa-watch
 
 A program that watches tokens on EVM chains and tells you when something important changes: who can mint, freeze or pause,
-which code the token runs, whether the price is fresh, whether redemptions are paid in time.
+which code the token runs, whether the price is fresh, whether redemptions are paid in time. It also watches who controls
+other contracts, such as a vault or a list of roles.
 
 It repeats the checks of [rwa-inspect](https://github.com/DevLab-RWA/rwa-inspect), compares the result with the last one
 and sends the differences to Slack, Telegram, a webhook or the terminal. It holds no keys to money and sends no
@@ -19,7 +20,7 @@ You need no programming experience, only a terminal: Terminal on macOS and Linux
 
 ```
 cd ~/Downloads
-mv rwa-watch_v1.0.0_macos_arm64 rwa-watch
+mv rwa-watch_v1.1.0_macos_arm64 rwa-watch
 chmod +x rwa-watch
 xattr -c rwa-watch
 ```
@@ -31,7 +32,7 @@ On Windows, run in PowerShell:
 
 ```
 cd ~\Downloads
-ren rwa-watch_v1.0.0_windows_amd64.exe rwa-watch.exe
+ren rwa-watch_v1.1.0_windows_amd64.exe rwa-watch.exe
 ```
 
 Windows can warn about an unknown publisher, because the program is not signed with a Windows certificate.
@@ -121,13 +122,31 @@ The body is one event as JSON. To check that it is genuine, compute HMAC-SHA256 
 `X-RWA-Watch-Timestamp`, a dot and the body, and compare it with `X-RWA-Watch-Signature`, which starts with `sha256=`.
 Reject old timestamps. If a connection breaks, the same event can come twice; `X-RWA-Watch-Id` stays the same.
 
+## Other contracts
+
+A token can stay the same while someone takes over a contract next to it: the vault that holds the money, or a separate list
+of roles. Give each such contract its own target with `type: contract`:
+
+```yaml
+targets:
+  - name: vault
+    type: contract
+    chainId: 1
+    address: "0x..."
+    rpc: "https://mainnet.infura.io/v3/${INFURA_API_KEY}"
+```
+
+The program then reports a new owner, a role given or taken away, new code, and changes of the Safes and timelocks behind
+these rights. The documentation of a project usually lists the addresses of its contracts. Lending markets built on Aave v3
+keep their roles in a contract named `ACLManager`. `check` says when it finds nothing to compare in a contract.
+
 ## Rules
 
 | Rule | Reports | Works for |
 | --- | --- | --- |
-| `role-change` | someone got or lost a right, or a transfer of the admin role is scheduled | any token |
-| `signer-change` | owners, threshold or modules of a Safe, delay or proposers of a timelock | any token |
-| `upgrade` | new code or proxy admin, or a replaced contract the token depends on | any token |
+| `role-change` | someone got or lost a right, or a transfer of the admin role is scheduled | any token or contract |
+| `signer-change` | owners, threshold or modules of a Safe, delay or proposers of a timelock | any token or contract |
+| `upgrade` | new code or proxy admin, or a replaced contract the token depends on | any token or contract |
 | `enforcement` | pause, freeze, block, forced transfer | ERC-7943, ERC-3643, common stablecoins, DevLab platform |
 | `disclosure-change` | another disclosure link; with `fetch: true` also another document | tokens with `disclosureURI()` |
 | `auditor-change` | a change of the auditor is scheduled, done or cancelled | DevLab platform |
@@ -192,6 +211,7 @@ of the document; do that with `rwa-disclosure verify`.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| `type` | `token` | `contract` for a contract that is not a token |
 | `interval` | `1h` | time between full checks |
 | `poll` | `5m` | how often to look for events that start a full check at once |
 | `confirmations` | `finalized` | wait for final blocks, or for this number of blocks |
@@ -209,7 +229,7 @@ Prometheus.
 
 ## Without a running service
 
-`once` checks every token one time, prints the events and also sends them to the recipients. It suits cron and CI:
+`once` checks every target one time, prints the events and also sends them to the recipients. It suits cron and CI:
 
 ```
 ./rwa-watch once --config config.yaml --format json
@@ -254,7 +274,7 @@ On Windows, run these lines and compare the hash with the one in the list; capit
 ```
 cd ~\Downloads
 Get-Content SHA256SUMS
-Get-FileHash rwa-watch_v1.0.0_windows_amd64.exe
+Get-FileHash rwa-watch_v1.1.0_windows_amd64.exe
 ```
 
 The release workflow also signs the files with a GitHub build attestation. With the [GitHub CLI](https://cli.github.com):
@@ -277,6 +297,12 @@ With Go 1.26.12 or later you can also install the program with
   report leaves `undetermined` are followed only through known events such as `RoleGranted`.
 - A change that is undone between two full checks is noticed only if the contract emits a known event. This is not the case
   for Safes, timelocks and price feeds.
+- The program does not look for the contracts around a token. Name each of them in its own target.
+- In other contracts it reads functions such as `owner()`, roles of the OpenZeppelin `AccessControl` design and common proxies.
+  It does not read roles of an `AccessManager`, and it does not know what else the owner can do. If a contract lists the
+  members of its roles itself, roles with unusual names are followed only through `RoleGranted` and `RoleRevoked`.
+- Some nodes give the full event history only at times. A role changed while it is missing is reported at once, and can be
+  reported again when the history is back.
 - `redemption-sla` follows up to 2000 waiting requests at a time.
 - While a token is paused, some rights cannot be tested. A change made during a pause can be reported after it.
 - ERC-3643 tokens have no event for a forced transfer, so `enforcement` does not see it there.

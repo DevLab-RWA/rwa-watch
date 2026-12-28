@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/devlab-rwa/rwa-inspect/pkg/report"
+	"github.com/devlab-rwa/rwa-watch/pkg/contract"
 )
 
 // Grant is one way an address can use a function
@@ -48,7 +49,7 @@ type Signer struct {
 	ModulesUnknown     bool `json:"modulesUnknown,omitempty"`
 }
 
-// Code is what the token runs
+// Code is what the token or contract runs
 type Code struct {
 	Status         report.Status     `json:"status"`
 	Pattern        string            `json:"pattern,omitempty"`
@@ -145,9 +146,13 @@ func without(a, b []Grant) []Grant {
 // missing is the answer about a function the report does not name
 func missing(key string, rights map[string]Right) Right {
 	action, rest, _ := strings.Cut(key, "|")
-	contract, _, _ := strings.Cut(rest, "|")
-	r := Right{Action: action, Contract: contract, Status: report.NotFound}
+	address, _, _ := strings.Cut(rest, "|")
+	r := Right{Action: action, Contract: address, Status: report.NotFound}
 	for k, other := range rights {
+		if strings.HasPrefix(action, contract.UseRole) && other.Contract == address && other.Gap {
+			// Most roles are known only from events
+			return Right{Action: action, Contract: address, Status: report.Undetermined, Reason: "the node did not give the full event history", Partial: true, Gap: true}
+		}
 		if other.Action == action && strings.HasSuffix(k, "|") && other.Status == report.Undetermined && unread(other.Reason) {
 			r.Status, r.Reason = report.Undetermined, other.Reason
 		}
@@ -320,7 +325,13 @@ func names(list []Grant) string {
 }
 
 func (c Change) describe() string {
-	subjects := strings.ReplaceAll(strings.Join(c.Subjects, ", "), "_", " ")
+	list := slices.Clone(c.Subjects)
+	for i, s := range list {
+		if slices.Contains(report.Actions, report.Action(s)) {
+			list[i] = strings.ReplaceAll(s, "_", " ")
+		}
+	}
+	subjects := strings.Join(list, ", ")
 	if c.Cleared {
 		return "It is now clear who has rights to " + subjects + ": " + names(c.Added) + ". Before, the tool could not tell, so this may not be a change."
 	}
@@ -465,7 +476,7 @@ func CompareSigners(before, after map[string]Signer, r *report.Report) ([]Change
 		}
 		if len(parts) > 0 {
 			list = append(list, Change{Subjects: []string{address}, Contract: address, Before: b, After: a,
-				Summary: "Control of " + address + ", which has rights over the token, changed. " + strings.Join(parts, "; ") + "."})
+				Summary: "Control of " + address + ", an address with rights, changed. " + strings.Join(parts, "; ") + "."})
 		}
 	}
 	return list, known
@@ -488,12 +499,12 @@ func CompareCode(before, after Code) []Change {
 	b, a := before, after
 	b.Linked, a.Linked = nil, nil
 	if fmt.Sprint(b) != fmt.Sprint(a) {
-		c := Change{Before: b, After: a, Summary: "The code behind the token changed."}
+		c := Change{Before: b, After: a, Summary: "The code changed."}
 		switch {
 		case a.Implementation != b.Implementation && a.Implementation != "":
-			c.Summary = "The token was upgraded to " + a.Implementation + "; it ran " + cmp.Or(b.Implementation, "no known implementation") + "."
+			c.Summary = "The code was upgraded to " + a.Implementation + "; before, it was " + cmp.Or(b.Implementation, "no known implementation") + "."
 		case a.Status == report.Undetermined:
-			c.Lost, c.Summary = true, "It is no longer clear whether the token can be upgraded."
+			c.Lost, c.Summary = true, "It is no longer clear whether the code can be upgraded."
 		}
 		list = append(list, c)
 	}

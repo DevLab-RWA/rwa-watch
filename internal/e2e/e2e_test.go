@@ -125,8 +125,14 @@ func (w *world) send(from, contract, signature string, args ...string) {
 
 func (w *world) config(name, more string) string {
 	w.t.Helper()
+	return w.settings(name, "token", more)
+}
+
+// settings watches one of the deployed contracts
+func (w *world) settings(name, contract, more string) string {
+	w.t.Helper()
 	path := filepath.Join(w.dir, name+".yaml")
-	text := fmt.Sprintf("state: %s.db\ntargets:\n  - name: gold\n    chainId: 31337\n    address: %q\n    rpc: %s\n    confirmations: 0\n%s", name, w.at["token"], w.url, more)
+	text := fmt.Sprintf("state: %s.db\ntargets:\n  - name: gold\n    chainId: 31337\n    address: %q\n    rpc: %s\n    confirmations: 0\n%s", name, w.at[contract], w.url, more)
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
@@ -196,7 +202,11 @@ func TestPlatform(t *testing.T) {
 	w.send(bob, "token", "unpause()")
 	w.send(admin, "token", "revokeRole(bytes32,address)", pauser, bob)
 	w.once("paused, role revoked", conf, "enforcement: paused by "+bob, "enforcement: allowed again", "role-change: Gone: "+bob)
+	other := w.settings("other", "supplyController", "    type: contract\n")
+	w.once("first check of a contract", other)
 	w.send(admin, "supplyController", "grantRole(bytes32,address)", pauser, carol)
+	w.once("role in a contract", other, "role-change: PAUSER_ROLE on "+w.at["supplyController"]+" for "+carol+": granted.")
+	w.once("the contract again", other)
 	w.once("role without a known function", conf, "role-change: PAUSER_ROLE on "+w.at["supplyController"]+" for "+carol+": granted.")
 
 	w.send(admin, "supplyController", "scheduleAuditorChange(address)", carol)

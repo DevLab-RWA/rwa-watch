@@ -224,12 +224,12 @@ func (r *run) upgrade(config.Params) {
 			if to == now.Implementation && to != before.Implementation {
 				continue
 			}
-			f.summary, f.after = "The token was upgraded to "+to+".", map[string]any{"implementation": to}
+			f.summary, f.after = "The code was upgraded to "+to+".", map[string]any{"implementation": to}
 		case l.is(beaconUpgraded):
 			if to == now.Beacon && to != before.Beacon {
 				continue
 			}
-			f.summary, f.after = "The token now takes its code from the beacon "+to+".", map[string]any{"beacon": to}
+			f.summary, f.after = "The code now comes from the beacon "+to+".", map[string]any{"beacon": to}
 		case l.is(adminChanged):
 			to = l.address(1)
 			if slices.ContainsFunc(changes, func(c diff.Change) bool { return c.Upgrade && slices.Contains(c.Accounts(), to) }) {

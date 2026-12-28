@@ -1,4 +1,4 @@
-// Command rwa-watch reports changes of a token: rights, code, price, supply and redemption
+// Command rwa-watch reports changes of tokens and the contracts around them
 package main
 
 import (
@@ -37,7 +37,7 @@ const (
 // release is set by scripts/build-release.sh
 var release string
 
-const usage = `rwa-watch tells you when the rights, code, price or supply of a token change.
+const usage = `rwa-watch tells you when the rights, code, price or supply of a token change, or the rights and code of another contract.
 
 Usage:
   rwa-watch check   --config <file> [--send-test]
@@ -47,7 +47,7 @@ Usage:
   rwa-watch version
 
 check   tests the settings and the nodes and lists undelivered events
-once    checks every token one time and prints the events; the exit status is 1 if there are any
+once    checks every target one time and prints the events; the exit status is 1 if there are any
 run     keeps checking and sends the events to the recipients
 replay  shows what the rules would have reported in past blocks; needs an archive node
 `
@@ -231,7 +231,7 @@ func (a *app) once(ctx context.Context) int {
 		w, err := a.watcher(t, recipients)
 		var res watch.Result
 		if err == nil {
-			a.log("%s: reading the token, this can take a few minutes", t.Name)
+			a.log("%s: reading the chain, this can take a few minutes", t.Name)
 			res, err = w.Cycle(ctx)
 		}
 		if err != nil {
@@ -318,7 +318,7 @@ func (a *app) serve(ctx context.Context) error {
 			})
 		})
 	}
-	a.log("tokens to watch: %d; press Ctrl+C to stop", len(a.config.Targets))
+	a.log("targets to watch: %d; press Ctrl+C to stop", len(a.config.Targets))
 	for {
 		a.deliver(ctx, senders, metrics)
 		waiting := map[string]int{}
@@ -354,7 +354,7 @@ func (a *app) check(ctx context.Context, sendTest bool) int {
 		w, err := a.watcher(t, nil)
 		var res watch.Result
 		if err == nil {
-			a.log("%s: reading the token, this can take a few minutes", t.Name)
+			a.log("%s: reading the chain, this can take a few minutes", t.Name)
 			w.State = &watch.Memory{}
 			res, err = w.Cycle(ctx)
 		}
@@ -362,7 +362,7 @@ func (a *app) check(ctx context.Context, sendTest bool) int {
 			problem("%s: %v", t.Name, err)
 			continue
 		}
-		fmt.Fprintf(a.stdout, "OK       %s: the token was read at block %d\n", t.Name, res.Block)
+		fmt.Fprintf(a.stdout, "OK       %s: read at block %d\n", t.Name, res.Block)
 		for _, n := range res.Notes {
 			fmt.Fprintf(a.stdout, "note     %s: %s\n", t.Name, event.Clean(n, 500))
 		}

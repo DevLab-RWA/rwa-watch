@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/devlab-rwa/rwa-inspect/pkg/collect"
-	"github.com/devlab-rwa/rwa-inspect/pkg/detect"
 	"github.com/devlab-rwa/rwa-inspect/pkg/report"
 	"github.com/devlab-rwa/rwa-watch/pkg/adapter"
 	"github.com/devlab-rwa/rwa-watch/pkg/config"
+	"github.com/devlab-rwa/rwa-watch/pkg/contract"
 	"github.com/devlab-rwa/rwa-watch/pkg/diff"
 	"github.com/devlab-rwa/rwa-watch/pkg/event"
 	"github.com/ethereum/go-ethereum/common"
@@ -460,5 +460,5 @@ func roleName(hash common.Hash, list []report.Role) string {
 			return event.Clean(r.Name, 80)
 		}
 	}
-	return detect.RoleLabel(hash, "")
+	return contract.RoleName(hash)
 }

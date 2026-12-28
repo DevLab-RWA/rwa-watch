@@ -1,4 +1,4 @@
-// Package watch runs the checks of a token in a loop and delivers events
+// Package watch runs the checks of a target in a loop and delivers events
 package watch
 
 import (
@@ -11,8 +11,10 @@ import (
 
 	"github.com/devlab-rwa/rwa-inspect/pkg/collect"
 	"github.com/devlab-rwa/rwa-inspect/pkg/engine"
+	"github.com/devlab-rwa/rwa-inspect/pkg/report"
 	"github.com/devlab-rwa/rwa-watch/internal/netfail"
 	"github.com/devlab-rwa/rwa-watch/pkg/config"
+	"github.com/devlab-rwa/rwa-watch/pkg/contract"
 	"github.com/devlab-rwa/rwa-watch/pkg/event"
 	"github.com/devlab-rwa/rwa-watch/pkg/rules"
 	"github.com/devlab-rwa/rwa-watch/pkg/store"
@@ -24,7 +26,7 @@ type State interface {
 	Save(store.Commit) ([]event.Event, error)
 }
 
-// Watcher checks one token
+// Watcher checks one token or contract
 type Watcher struct {
 	Target     config.Target
 	Backend    collect.Backend
@@ -48,9 +50,26 @@ type Result struct {
 	Same bool
 }
 
-// Key names the state of a target. Another address or chain under the same name starts anew.
+// Key names the state of a target. Another address, chain or type under the same name starts anew.
 func Key(t config.Target) string {
-	return fmt.Sprintf("%s|%d|%s", t.Name, t.ChainID, t.Token.Hex())
+	key := fmt.Sprintf("%s|%d|%s", t.Name, t.ChainID, t.Token.Hex())
+	if t.Type == config.Contract {
+		key += "|" + t.Type
+	}
+	return key
+}
+
+// inspect reads who controls the target at one block
+func (w *Watcher) inspect(ctx context.Context, head collect.Header) (*report.Report, error) {
+	t := w.Target
+	if t.Type == config.Contract {
+		return contract.Inspect(ctx, w.Backend, t.Token, t.ChainID, head)
+	}
+	rep, err := engine.Inspect(ctx, w.Backend, engine.Options{Token: t.Token, ChainID: t.ChainID, Block: &head.Number, Version: w.Version})
+	if errors.Is(err, engine.ErrNotToken) {
+		return nil, fmt.Errorf("%w; to watch another kind of contract, set type: contract", err)
+	}
+	return rep, err
 }
 
 func hexNumber(n uint64) string { return "0x" + strconv.FormatUint(n, 16) }
@@ -85,7 +104,7 @@ func hide(err error) error {
 	return err
 }
 
-// Cycle checks the token at the newest settled block
+// Cycle checks the target at the newest settled block
 func (w *Watcher) Cycle(ctx context.Context) (Result, error) {
 	head, err := w.head(ctx)
 	if err != nil {
@@ -94,7 +113,7 @@ func (w *Watcher) Cycle(ctx context.Context) (Result, error) {
 	return w.CycleAt(ctx, head)
 }
 
-// CycleAt checks the token at one block
+// CycleAt checks the target at one block
 func (w *Watcher) CycleAt(ctx context.Context, head collect.Header) (Result, error) {
 	res, err := w.cycle(ctx, head)
 	return res, hide(err)
@@ -136,7 +155,7 @@ func (w *Watcher) cycle(ctx context.Context, head collect.Header) (Result, error
 		return res, nil
 	}
 
-	rep, err := engine.Inspect(ctx, w.Backend, engine.Options{Token: w.Target.Token, ChainID: w.Target.ChainID, Block: &head.Number, Version: w.Version})
+	rep, err := w.inspect(ctx, head)
 	if err != nil {
 		return Result{}, err
 	}
@@ -168,6 +187,9 @@ func (w *Watcher) cycle(ctx context.Context, head collect.Header) (Result, error
 	}
 	points = append(slices.Clone(points), store.Checkpoint{Block: head.Number, Hash: head.Hash.Hex(), Time: head.Time, Memory: *in.Memory})
 	res.Notes = out.Notes
+	if w.Target.Type == config.Contract {
+		res.Notes = append(res.Notes, rep.Limitations...)
+	}
 	if deep {
 		res.Notes = append(res.Notes, fmt.Sprintf("the chain replaced block %d, the oldest one remembered; look for events before it yourself", base.Block))
 	}

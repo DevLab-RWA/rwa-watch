@@ -38,7 +38,7 @@ type Event struct {
 	Severity Severity `json:"severity"`
 	Subject  Subject  `json:"subject"`
 	Block    uint64   `json:"block"`
-	// ObservedAt is the time of the block the token was read at
+	// ObservedAt is the time of the block that was read
 	ObservedAt string            `json:"observedAt"`
 	Summary    string            `json:"summary"`
 	Before     map[string]any    `json:"before"`
@@ -71,7 +71,7 @@ func Withdraw(e Event) Event {
 
 // Text is a short message for people
 func (e Event) Text() string {
-	return fmt.Sprintf("[%s] %s: %s\n%s\ntoken %s, chain %d, block %d, %s", strings.ToUpper(string(e.Severity)), Clean(e.Target, 100),
+	return fmt.Sprintf("[%s] %s: %s\n%s\naddress %s, chain %d, block %d, %s", strings.ToUpper(string(e.Severity)), Clean(e.Target, 100),
 		e.Rule, Clean(e.Summary, 1500), e.Subject.Address, e.Subject.ChainID, e.Block, e.ObservedAt)
 }
 
