@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/devlab-rwa/rwa-inspect/pkg/report"
+	"github.com/devlab-rwa/rwa-watch/pkg/contract"
 )
 
 const byNodeReason = "the node did not give the full event history"
@@ -123,6 +124,17 @@ func TestOneEventForOneCause(t *testing.T) {
 	}
 }
 
+func TestTargetThatControlsItself(t *testing.T) {
+	c := control(contract.Control, report.Confirmed, "", []string{"getOwners()"}, "getOwners()", "0xT")
+	list, memory := CompareRights(rights(), rights(c))
+	if len(list) != 0 || len(memory) != 1 {
+		t.Errorf("%+v %+v", list, memory)
+	}
+	if list, _ = CompareRights(memory, rights()); len(list) != 1 {
+		t.Errorf("%+v", list)
+	}
+}
+
 func TestCompareSigners(t *testing.T) {
 	delay := func(n uint64, limits ...string) (*report.Report, map[string]Signer) {
 		lock := report.Holder{Address: "0xL", Kind: report.Timelock, DelaySeconds: &n}
@@ -132,7 +144,7 @@ func TestCompareSigners(t *testing.T) {
 		c := control(report.Mint, report.Confirmed, "", []string{"mint()"}, "owner()")
 		c.Holders = []report.Holder{lock}
 		r := &report.Report{Controls: []report.Control{c}, Limitations: limits}
-		return r, Signers(r, func(string) []string { return nil })
+		return r, Signers(r, func(string) []string { return nil }, func(string, string) string { return "" })
 	}
 	_, before := delay(100)
 	r, after := delay(5)

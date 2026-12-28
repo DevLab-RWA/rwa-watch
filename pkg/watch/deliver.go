@@ -12,6 +12,8 @@ import (
 const (
 	firstPause = 30 * time.Second
 	maxPause   = time.Hour
+	// A message that failed so often no longer holds up the ones behind it
+	patience = 5
 )
 
 // Queue holds messages until they are delivered. store.Store implements it.
@@ -23,20 +25,20 @@ type Queue interface {
 }
 
 // Deliver sends the messages that are due. A failed message is kept and tried again later;
-// the ones behind it wait, so that a recipient gets events in order.
+// the ones behind it wait at first, so that a recipient gets events in order.
 func Deliver(ctx context.Context, q Queue, senders map[string]sink.Sender, now time.Time, done func(store.Delivery, error)) error {
 	list, err := q.Undelivered()
 	if err != nil {
 		return err
 	}
-	stuck := map[string]bool{}
+	stuck, failures := map[string]bool{}, map[string]int{}
 	for _, d := range list {
 		s := senders[d.Recipient]
 		if s == nil || stuck[d.Recipient] {
 			continue
 		}
 		if d.Next.After(now) {
-			stuck[d.Recipient] = true
+			stuck[d.Recipient] = d.Attempts < patience
 			continue
 		}
 		if queued, err := q.Queued(d); err != nil {
@@ -55,16 +57,19 @@ func Deliver(ctx context.Context, q Queue, senders map[string]sink.Sender, now t
 			}
 			continue
 		}
-		stuck[d.Recipient] = true
 		pause := maxPause
 		if d.Attempts < 7 {
 			pause = min(firstPause<<d.Attempts, maxPause)
 		}
 		var limit sink.LimitError
 		if errors.As(err, &limit) {
-			pause = limit.Wait
+			pause, stuck[d.Recipient] = limit.Wait, true
+		} else {
+			d.Attempts++
+			failures[d.Recipient]++
+			// After a second failure the recipient itself is the likely reason
+			stuck[d.Recipient] = d.Attempts < patience || failures[d.Recipient] > 1
 		}
-		d.Attempts++
 		d.Next, d.Error = now.Add(pause), err.Error()
 		if err := q.Retry(d); err != nil {
 			return err

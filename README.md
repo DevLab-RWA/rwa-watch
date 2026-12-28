@@ -20,7 +20,7 @@ You need no programming experience, only a terminal: Terminal on macOS and Linux
 
 ```
 cd ~/Downloads
-mv rwa-watch_v1.1.0_macos_arm64 rwa-watch
+mv rwa-watch_v1.2.0_macos_arm64 rwa-watch
 chmod +x rwa-watch
 xattr -c rwa-watch
 ```
@@ -32,7 +32,7 @@ On Windows, run in PowerShell:
 
 ```
 cd ~\Downloads
-ren rwa-watch_v1.1.0_windows_amd64.exe rwa-watch.exe
+ren rwa-watch_v1.2.0_windows_amd64.exe rwa-watch.exe
 ```
 
 Windows can warn about an unknown publisher, because the program is not signed with a Windows certificate.
@@ -106,7 +106,8 @@ with [BotFather](https://core.telegram.org/bots/tutorial), write it a message an
 ./rwa-watch check --config config.yaml --send-test
 ```
 
-A message that cannot be delivered stays in the queue and is sent again later. `check` lists the queue.
+A message that cannot be delivered stays in the queue and is sent again later. The messages behind it wait at first; after
+five failed attempts they are sent without it. `check` lists the queue.
 
 ### Webhook
 
@@ -120,7 +121,8 @@ recipients:
 
 The body is one event as JSON. To check that it is genuine, compute HMAC-SHA256 with the secret over the value of
 `X-RWA-Watch-Timestamp`, a dot and the body, and compare it with `X-RWA-Watch-Signature`, which starts with `sha256=`.
-Reject old timestamps. If a connection breaks, the same event can come twice; `X-RWA-Watch-Id` stays the same.
+Reject old timestamps. If a connection breaks, the same event can come twice; `X-RWA-Watch-Id` stays the same. An event
+with `withdraws` takes back the event with that ID.
 
 ## Other contracts
 
@@ -138,14 +140,15 @@ targets:
 
 The program then reports a new owner, a role given or taken away, new code, and changes of the Safes and timelocks behind
 these rights. The documentation of a project usually lists the addresses of its contracts. Lending markets built on Aave v3
-keep their roles in a contract named `ACLManager`. `check` says when it finds nothing to compare in a contract.
+keep their roles in a contract named `ACLManager`. A Safe or a timelock can be a target too. `check` says when it finds
+nothing to compare in a contract.
 
 ## Rules
 
 | Rule | Reports | Works for |
 | --- | --- | --- |
 | `role-change` | someone got or lost a right, or a transfer of the admin role is scheduled | any token or contract |
-| `signer-change` | owners, threshold or modules of a Safe, delay or proposers of a timelock | any token or contract |
+| `signer-change` | owners, threshold, modules or code of a Safe, delay or proposers of a timelock, new code of a contract that has rights | any token or contract |
 | `upgrade` | new code or proxy admin, or a replaced contract the token depends on | any token or contract |
 | `enforcement` | pause, freeze, block, forced transfer | ERC-7943, ERC-3643, common stablecoins, DevLab platform |
 | `disclosure-change` | another disclosure link; with `fetch: true` also another document | tokens with `disclosureURI()` |
@@ -178,6 +181,13 @@ support another design.
 ```
 
 Feeds must answer like Chainlink feeds: `latestRoundData()` and `decimals()`.
+
+Events with the rule `check-failed` are about the checks themselves and cannot be switched off. The recipients get one when
+
+- the checks of a target have failed for three hours in `run`, or its node shows no new block for six;
+- the answers of a contract are too long or take too long to read. A contract can do this on purpose to hide a change.
+
+Another event says when this is over. If you restart `run` while its checks fail, that second event does not come.
 
 ### Calendars
 
@@ -218,8 +228,10 @@ of the document; do that with `rwa-disclosure verify`.
 | `notify` | `[stdout]` | recipients; `stdout` is the terminal |
 
 On Ethereum a block becomes final after about 15 minutes. With a small number of `confirmations` messages come sooner. If the
-chain then replaces a block, the program sends a message that withdraws the event. It remembers the last eight checks; if the
-chain replaces more than that, it says so and withdraws only the events after the oldest one.
+chain then replaces a block, the program sends a message that withdraws the event. If the change is still there, it is
+reported again; only an event read from a block that stayed is not withdrawn. The program remembers the last eight checks; if
+the chain replaces more than that, it says so and withdraws only the events after the oldest one. Some nodes give a new block
+before its events, so with a number of `confirmations` the program reads the last 100 blocks again each time.
 
 A full check of one token makes from about a hundred to several hundred requests. If your plan runs out, make `interval` and `poll` longer. At the top level, `state` names
 the file with the results (`rwa-watch.db` next to the settings) and `metrics` an address such as `127.0.0.1:9464` for
@@ -252,6 +264,10 @@ Prometheus.
 [schema/event.v0.schema.json](schema/event.v0.schema.json) describes the format. `severity` is `info`, `medium` or `high`.
 `evidence` has the calls and logs behind the event, so that anyone can repeat them; answers longer than 4 KB are left out.
 
+Changes found by comparing two checks are always sent. Of the events that contracts emit, a rule sends at most 50 for one
+check and takes them from different kinds. One more event counts the rest and lists up to 500 of them in `after`. If a contract
+emits more events than can be read, the check goes on without them and an event names the blocks.
+
 ## Checking a release
 
 Each release has a `SHA256SUMS` file with the checksum of every program. On macOS, run
@@ -274,7 +290,7 @@ On Windows, run these lines and compare the hash with the one in the list; capit
 ```
 cd ~\Downloads
 Get-Content SHA256SUMS
-Get-FileHash rwa-watch_v1.1.0_windows_amd64.exe
+Get-FileHash rwa-watch_v1.2.0_windows_amd64.exe
 ```
 
 The release workflow also signs the files with a GitHub build attestation. With the [GitHub CLI](https://cli.github.com):
@@ -290,13 +306,16 @@ With Go 1.26.12 or later you can also install the program with
 
 - The program reports changes after they happen. It cannot stop them, and with final blocks a message comes at least as
   late as the block becomes final.
-- Silence is not proof that all is well: the program, the node or the network can be down. Watch the metric
-  `rwa_watch_last_block_timestamp_seconds`, which also stops when the node is stuck, or the exit status of `once`. With a stuck node, `once` ends normally and only
-  writes a warning.
+- Silence is not proof that all is well: the program or the network can be down. Watch the metric
+  `rwa_watch_last_block_timestamp_seconds`, which also stops when the node is stuck, or the exit status of `once`. With a
+  stuck node, `once` ends normally and only writes a warning.
 - It sees what [rwa-inspect](https://github.com/DevLab-RWA/rwa-inspect) sees and has the same limitations. Rights that a
   report leaves `undetermined` are followed only through known events such as `RoleGranted`.
 - A change that is undone between two full checks is noticed only if the contract emits a known event. This is not the case
   for Safes, timelocks and price feeds.
+- Some contracts run code of another contract in a way the program does not know. If such a contract passes every call on, the
+  program compares the contracts named in its storage. This can miss a change or report a harmless one. `check` says when a
+  target is such a contract.
 - The program does not look for the contracts around a token. Name each of them in its own target.
 - In other contracts it reads functions such as `owner()`, roles of the OpenZeppelin `AccessControl` design and common proxies.
   It does not read roles of an `AccessManager`, and it does not know what else the owner can do. If a contract lists the

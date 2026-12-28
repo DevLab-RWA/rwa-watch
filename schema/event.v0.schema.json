@@ -44,6 +44,7 @@
         "redemption-sla",
         "allowlist-freshness",
         "disclosure-change",
+        "check-failed",
         "test"
       ]
     },

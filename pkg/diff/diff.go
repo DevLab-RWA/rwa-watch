@@ -33,6 +33,8 @@ type Right struct {
 	Gap bool `json:"gap,omitempty"`
 	// Paused means that a pause can hide the answer
 	Paused bool `json:"paused,omitempty"`
+	// Last are the holders before the answer became unclear
+	Last []Grant `json:"last,omitempty"`
 }
 
 // Signer is what stands behind an address with a right
@@ -43,6 +45,8 @@ type Signer struct {
 	Modules     []string `json:"modules,omitempty"`
 	Delay       *uint64  `json:"delaySeconds,omitempty"`
 	DelegatedTo string   `json:"delegatedTo,omitempty"`
+	Code        string   `json:"code,omitempty"`    // the contract whose code it runs
+	WasSafe     bool     `json:"wasSafe,omitempty"` // it no longer answers like a Safe
 	Controllers []string `json:"controllers,omitempty"`
 	// These lists were never read in full
 	ControllersUnknown bool `json:"controllersUnknown,omitempty"`
@@ -56,6 +60,15 @@ type Code struct {
 	Implementation string            `json:"implementation,omitempty"`
 	Beacon         string            `json:"beacon,omitempty"`
 	Linked         map[string]string `json:"linked,omitempty"` // address by getter
+	// Hashes of the code at the address itself and at the implementation
+	Hash               string `json:"hash,omitempty"`
+	ImplementationHash string `json:"implementationHash,omitempty"`
+	// Facets are the functions of each contract a diamond consists of
+	Facets map[string]string `json:"facets,omitzero"`
+	// Runs are the contracts in the slots that the code of the proxy names
+	Runs string `json:"runs,omitempty"`
+	// Slots are contracts named in the storage of a proxy of an unknown design
+	Slots map[string]string `json:"slots,omitzero"`
 }
 
 // Change is one difference
@@ -63,6 +76,7 @@ type Change struct {
 	Upgrade       bool // about the right to upgrade
 	Lost          bool // an answer that was known is not known now
 	Cleared       bool // an answer that was not known is known now
+	Back          bool // the same answer as before it was not known
 	Subjects      []string
 	Contract      string
 	Before, After any
@@ -160,6 +174,11 @@ func missing(key string, rights map[string]Right) Right {
 	return r
 }
 
+// itself tells that the target is a Safe or timelock, which the report names as its own holder
+func itself(action, address string, g Grant) bool {
+	return action == string(contract.Control) && g.Holder == address
+}
+
 // otherSwitch tells that the report has the opposite function. It names only the one that can be
 // called now: pause() of an active token and unpause() of a paused one.
 func otherSwitch(key string, rights map[string]Right) bool {
@@ -211,6 +230,9 @@ func CompareRights(before, after map[string]Right) ([]Change, map[string]Right) 
 		if !had && otherSwitch(k, before) || !has && otherSwitch(k, after) {
 			continue
 		}
+		if !had && len(a.Grants) == 1 && itself(a.Action, a.Contract, a.Grants[0]) {
+			continue // a Safe or timelock as the target itself: version 1.1.0 did not record it
+		}
 		fresh := b.Status == report.NotFound && len(a.Grants) == 0
 		if a.Partial && !a.Paused && (fresh || b.Gap && b.Status == report.Confirmed) {
 			a.Partial, a.Gap = false, a.Gap && !fresh // a gap that was there before does not explain this
@@ -243,8 +265,19 @@ func CompareRights(before, after map[string]Right) ([]Change, map[string]Right) 
 			}
 		case a.Status == report.Undetermined:
 			c.Lost = b.Status != report.Undetermined
+			unclear := a
+			if unclear.Last = b.Last; b.Status == report.Confirmed {
+				unclear.Last = b.Grants
+			}
+			known[k] = unclear
 		case b.Partial:
 			c.Added = nil
+		case b.Status == report.Undetermined && len(b.Last) > 0:
+			c.Added, c.Removed = otherHolders(c.Added, b.Last), otherHolders(b.Last, a.Grants)
+			if a.Gap {
+				c.Removed = slices.DeleteFunc(c.Removed, fromEvents)
+			}
+			c.Back = len(c.Added) == 0 && len(c.Removed) == 0
 		case b.Status == report.Undetermined:
 			c.Cleared = len(c.Added) > 0
 		default:
@@ -264,11 +297,11 @@ func CompareRights(before, after map[string]Right) ([]Change, map[string]Right) 
 				known[k] = merged
 			}
 		}
-		if len(c.Added) == 0 && len(c.Removed) == 0 && !c.Lost {
+		if len(c.Added) == 0 && len(c.Removed) == 0 && !c.Lost && !c.Back {
 			continue
 		}
 		c.Before, c.After = view(b), view(a)
-		id := fmt.Sprint(c.Upgrade, c.Lost, c.Cleared, c.Contract, c.Added, c.Removed, b.Status, b.Grants, a.Status, a.Grants)
+		id := fmt.Sprint(c.Upgrade, c.Lost, c.Cleared, c.Back, c.Contract, c.Added, c.Removed, b.Status, b.Grants, a.Status, a.Grants)
 		if groups[id] == nil {
 			groups[id] = &c
 			order = append(order, id)
@@ -332,11 +365,17 @@ func (c Change) describe() string {
 		}
 	}
 	subjects := strings.Join(list, ", ")
+	if c.Back {
+		return "It is clear again who has rights to " + subjects + ": the same addresses as before."
+	}
 	if c.Cleared {
 		return "It is now clear who has rights to " + subjects + ": " + names(c.Added) + ". Before, the tool could not tell, so this may not be a change."
 	}
 	if b, _ := c.Before.(map[string]any); c.Lost && len(c.Added) == 0 && b["status"] == report.NotFound {
 		return "There is a new function to " + subjects + ", and it is not clear who can call it."
+	}
+	if len(c.Added) == 0 && slices.ContainsFunc(c.Removed, func(g Grant) bool { return itself(subjects, c.Contract, g) }) {
+		return "The contract was a Safe, another wallet with several owners or a timelock, and no longer answers like one. Its code may have been replaced."
 	}
 	parts := []string{"Rights to " + subjects + " changed."}
 	if len(c.Added) > 0 {
@@ -351,9 +390,15 @@ func (c Change) describe() string {
 	return strings.Join(parts, " ")
 }
 
+func otherHolders(list, than []Grant) []Grant {
+	return slices.DeleteFunc(slices.Clone(list), func(g Grant) bool {
+		return slices.ContainsFunc(than, func(o Grant) bool { return o.Holder == g.Holder })
+	})
+}
+
 // Signers lists every address behind the rights. Owners are read separately because a report has
-// only their number.
-func Signers(r *report.Report, owners func(address string) []string) map[string]Signer {
+// only their number. runs names the contract whose code an address uses.
+func Signers(r *report.Report, owners func(address string) []string, runs func(address, kind string) string) map[string]Signer {
 	found := map[string]Signer{}
 	var walk func(h report.Holder)
 	walk = func(h report.Holder) {
@@ -368,6 +413,9 @@ func Signers(r *report.Report, owners func(address string) []string) map[string]
 		}
 		if h.Owners != nil {
 			s.Owners = short(owners(h.Address))
+		}
+		if h.Kind != report.EOA {
+			s.Code = runs(h.Address, s.Kind)
 		}
 		s.ControllersUnknown, s.ModulesUnknown = incomplete(r, h.Address)
 		found[h.Address] = s
@@ -455,6 +503,9 @@ func CompareSigners(before, after map[string]Signer, r *report.Report) ([]Change
 		field("threshold", number(b.Threshold), number(a.Threshold))
 		field("delay in seconds", number(b.Delay), number(a.Delay))
 		field("runs code of", text(b.DelegatedTo), text(a.DelegatedTo))
+		if b.Code != "" { // version 1.1.0 did not record it
+			field("runs code of", b.Code, text(a.Code))
+		}
 		for _, f := range []struct {
 			name string
 			x, y []string
@@ -497,7 +548,9 @@ func CodeOf(r *report.Report) Code {
 func CompareCode(before, after Code) []Change {
 	var list []Change
 	b, a := before, after
-	b.Linked, a.Linked = nil, nil
+	for _, c := range []*Code{&b, &a} {
+		c.Linked, c.Facets, c.Slots, c.Hash, c.ImplementationHash, c.Runs = nil, nil, nil, "", "", ""
+	}
 	if fmt.Sprint(b) != fmt.Sprint(a) {
 		c := Change{Before: b, After: a, Summary: "The code changed."}
 		switch {
@@ -507,6 +560,32 @@ func CompareCode(before, after Code) []Change {
 			c.Lost, c.Summary = true, "It is no longer clear whether the code can be upgraded."
 		}
 		list = append(list, c)
+	}
+	replaced := func(x, y, where string) {
+		if x != "" && x != y {
+			list = append(list, Change{Before: map[string]string{"codeHash": x}, After: map[string]string{"codeHash": y}, Summary: "The code at " + where + " was replaced, although the address is the same."})
+		}
+	}
+	replaced(before.Hash, after.Hash, "the address of the contract itself")
+	if before.Implementation == after.Implementation {
+		replaced(before.ImplementationHash, after.ImplementationHash, "the implementation "+after.Implementation)
+	}
+	if x, y := strings.Split(before.Runs, ", "), strings.Split(after.Runs, ", "); before.Runs != "" && slices.ContainsFunc(y, func(a string) bool {
+		return a != "" && a != after.Implementation && a != after.Beacon && !slices.Contains(x, a)
+	}) {
+		list = append(list, Change{Before: map[string]string{"runs": before.Runs}, After: map[string]string{"runs": after.Runs},
+			Summary: "The code was replaced: the contract now runs code of " + after.Runs + ", before " + before.Runs + "."})
+	}
+	if text := compareFacets(before.Facets, after.Facets); text != "" {
+		list = append(list, Change{Before: before.Facets, After: after.Facets, Summary: "Parts of the code were replaced. " + text})
+	}
+	if before.Slots != nil && after.Slots != nil {
+		for _, slot := range union(before.Slots, after.Slots) {
+			if x, y := before.Slots[slot], after.Slots[slot]; x != y {
+				list = append(list, Change{Before: map[string]string{slot: x}, After: map[string]string{slot: y}, Summary: "The code may have been replaced: storage slot " + cmp.Or(strings.TrimLeft(strings.TrimPrefix(slot, "0x"), "0"), "0") +
+					" now names the contract " + cmp.Or(y, "none") + ", before " + cmp.Or(x, "none") + ". The contract runs code of another one in a way the tool does not know."})
+			}
+		}
 	}
 	for via := range before.Linked {
 		if after.Linked[via] == "" {
@@ -520,4 +599,56 @@ func CompareCode(before, after Code) []Change {
 		}
 	}
 	return list
+}
+
+func union(a, b map[string]string) []string {
+	both := maps.Clone(a)
+	maps.Copy(both, b)
+	return slices.Sorted(maps.Keys(both))
+}
+
+// compareFacets names the functions that run other code. Without an earlier list there is nothing to compare.
+func compareFacets(before, after map[string]string) string {
+	if before == nil || after == nil {
+		return ""
+	}
+	owners := func(facets map[string]string) map[string]string {
+		m := map[string]string{}
+		for facet, functions := range facets {
+			for _, f := range strings.Fields(functions) {
+				m[f] = facet
+			}
+		}
+		return m
+	}
+	x, y := owners(before), owners(after)
+	groups := map[[2]string][]string{}
+	for _, f := range union(x, y) {
+		if x[f] != y[f] {
+			key := [2]string{x[f], y[f]}
+			groups[key] = append(groups[key], "0x"+f)
+		}
+	}
+	var parts []string
+	for key, functions := range groups {
+		n := len(functions)
+		if n > 5 {
+			functions = append(functions[:5], fmt.Sprintf("%d more", n-5))
+		}
+		text := "Functions " + strings.Join(functions, ", ")
+		switch {
+		case key[0] == "":
+			text = "New functions " + strings.Join(functions, ", ") + " run code of " + key[1]
+		case key[1] == "":
+			text += " of " + key[0] + " were removed"
+		default:
+			text += " now run code of " + key[1] + ", before " + key[0]
+		}
+		parts = append(parts, text+".")
+	}
+	slices.Sort(parts)
+	if n := len(parts); n > 8 {
+		parts = append(parts[:8], fmt.Sprintf("%d more changes.", n-8))
+	}
+	return strings.Join(parts, " ")
 }

@@ -24,6 +24,9 @@ const (
 	High   Severity = "high"
 )
 
+// CheckFailed is the rule of messages about the checks themselves
+const CheckFailed = "check-failed"
+
 type Subject struct {
 	ChainID uint64 `json:"chainId"`
 	Address string `json:"address"`

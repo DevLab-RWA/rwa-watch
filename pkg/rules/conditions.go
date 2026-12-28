@@ -287,6 +287,10 @@ func (r *run) disclosureChange(c config.Params) {
 		return
 	}
 	now, before := Document{URI: shortLink(d.URI)}, r.Memory.Disclosure
+	steps = slices.DeleteFunc(steps, func(l found) bool {
+		uri, _ := collect.AsString(l.Data)
+		return r.late(l) && shortLink(uri) == now.URI
+	})
 	if n := len(steps); n > 0 && (before == nil || before.URI != now.URI) {
 		steps = steps[:n-1] // the comparison below reports the last one
 	}

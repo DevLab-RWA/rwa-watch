@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,7 +169,7 @@ func (s *Store) Save(c Commit) (fresh []event.Event, err error) {
 	err = s.update(func(tx *bbolt.Tx) error {
 		history, queue := tx.Bucket(events), tx.Bucket(outbox)
 		if c.Withdraw != nil {
-			if fresh, err = withdraw(history, queue, c); err != nil {
+			if fresh, err = withdraw(history, queue, &c); err != nil {
 				return err
 			}
 		}
@@ -194,8 +195,9 @@ func (s *Store) Save(c Commit) (fresh []event.Event, err error) {
 	return fresh, nil
 }
 
-// withdraw drops messages not sent yet and queues a notice for each one that was sent
-func withdraw(history, queue *bbolt.Bucket, c Commit) (notices []event.Event, err error) {
+// withdraw drops messages not sent yet and queues a notice for each one that was sent. An event
+// found again in the same block stays as it is and is taken out of the commit.
+func withdraw(history, queue *bbolt.Bucket, c *Commit) (notices []event.Event, err error) {
 	waiting := map[string]map[string][]byte{} // event ID, recipient, key
 	if err := each(queue, func(k []byte, d Delivery) error {
 		if waiting[d.Event.ID] == nil {
@@ -206,16 +208,30 @@ func withdraw(history, queue *bbolt.Bucket, c Commit) (notices []event.Event, er
 	}); err != nil {
 		return nil, err
 	}
-	void := map[string]Record{}
+	void, kept, gone := map[string]Record{}, map[string]bool{}, map[string]bool{}
 	var order []string
 	if err := each(history, func(k []byte, r Record) error {
-		if r.Key == c.Key && r.Event.Block > *c.Withdraw && !r.Withdrawn && r.Event.Withdraws == "" {
+		switch {
+		case r.Key != c.Key || r.Event.Withdraws != "" || r.Event.Rule == event.CheckFailed:
+		case r.Withdrawn:
+			gone[r.Event.ID] = true
+		case slices.ContainsFunc(c.Events, func(e event.Event) bool { return e.ID == r.Event.ID }):
+			kept[r.Event.ID] = true
+		case r.Event.Block <= *c.Withdraw:
+		default:
 			void[string(k)] = r
 			order = append(order, string(k))
 		}
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	c.Events = slices.DeleteFunc(slices.Clone(c.Events), func(e event.Event) bool { return kept[e.ID] })
+	for i, e := range c.Events {
+		// The chain went back to a block it had replaced: a new ID, because recipients drop repeated ones
+		for gone[c.Events[i].ID] {
+			c.Events[i].ID = event.ID("again", e.ID, c.Events[i].ID)
+		}
 	}
 	for _, k := range order {
 		r := void[k]

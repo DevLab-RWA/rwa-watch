@@ -3,6 +3,7 @@ package rules
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/devlab-rwa/rwa-inspect/pkg/detect"
 	"github.com/devlab-rwa/rwa-inspect/pkg/report"
 	"github.com/devlab-rwa/rwa-watch/pkg/config"
+	"github.com/devlab-rwa/rwa-watch/pkg/contract"
 	"github.com/devlab-rwa/rwa-watch/pkg/diff"
 	"github.com/devlab-rwa/rwa-watch/pkg/event"
 	"github.com/ethereum/go-ethereum/common"
@@ -32,12 +34,30 @@ func (r *run) change(rule string, c diff.Change) {
 	if c.Lost && len(c.Added) == 0 || c.Cleared {
 		severity = event.Medium
 	}
-	r.emit(finding{rule: rule, key: fmt.Sprint(c.Subjects, c.Contract, c.Summary), severity: severity, summary: c.Summary,
+	kind := strings.Join(c.Subjects, ", ")
+	if role, ok := strings.CutPrefix(kind, contract.UseRole); ok {
+		kind = roleKind(role)
+	}
+	if c.Back {
+		severity = event.Info
+	}
+	r.emit(finding{rule: rule, kind: kind, compared: true, key: fmt.Sprint(c.Subjects, c.Contract, c.Summary), severity: severity, summary: c.Summary,
 		before: asMap(c.Before), after: asMap(c.After), evidence: r.evidence(c)})
+}
+
+// roleKind puts roles without a known name together: anyone who manages roles can invent many
+func roleKind(name string) string {
+	if strings.HasPrefix(name, "0x") {
+		return "role without a known name"
+	}
+	return name
 }
 
 // evidence takes the reads behind the new answer from the report
 func (r *run) evidence(c diff.Change) []report.Evidence {
+	if len(c.Evidence) > 0 {
+		return c.Evidence
+	}
 	var list []report.Evidence
 	for _, control := range r.Report.Controls {
 		if slices.Contains(c.Subjects, string(control.Action)) && control.Contract == c.Contract {
@@ -62,8 +82,32 @@ func (r *run) evidence(c diff.Change) []report.Evidence {
 	return list
 }
 
-func (r *run) roleChange(config.Params) {
+// rights reads the report. What a contract without answers does not say is unclear, not gone.
+func (r *run) rights() map[string]diff.Right {
 	now := diff.Rights(r.Report)
+	for key, old := range r.Memory.Rights {
+		if !r.silent(old.Contract) {
+			continue
+		}
+		right, ok := now[key]
+		if !ok || right.Status != report.Confirmed {
+			now[key] = diff.Right{Action: old.Action, Contract: old.Contract, Status: report.Undetermined, Reason: "the contract gives no answers that can be read"}
+			continue
+		}
+		for _, g := range old.Grants {
+			if !slices.Contains(right.Grants, g) {
+				right.Grants = append(right.Grants, g)
+			}
+		}
+		now[key] = right
+	}
+	return now
+}
+
+func (r *run) silent(address string) bool { return r.Silent != nil && r.Silent(address) }
+
+func (r *run) roleChange(config.Params) {
+	now := r.rights()
 	if r.Memory.Rights == nil {
 		r.Memory.Rights = now
 	} else {
@@ -118,7 +162,16 @@ func (r *run) roleLogs() {
 		return func(g diff.Grant) bool { return g.Mechanism == string(m) }
 	}
 	minter := func(g diff.Grant) bool { return g.Via == "isMinter(address)" }
+	holds := func(l found, who string, by func(diff.Grant) bool) bool {
+		for _, right := range r.Memory.Rights {
+			if right.Contract == l.account.Hex() && slices.ContainsFunc(right.Grants, func(g diff.Grant) bool { return g.Holder == who && by(g) }) {
+				return true
+			}
+		}
+		return false
+	}
 	type group struct {
+		kind  string
 		last  found
 		words []string
 		list  []report.Evidence
@@ -160,9 +213,12 @@ func (r *run) roleLogs() {
 		if covered(l, who, by) {
 			continue
 		}
+		if r.late(l) && (l.is(roleGranted) || l.is(newOwner) || l.is(agentAdded)) && holds(l, who, by) {
+			continue
+		}
 		key := l.account.Hex() + who + what
 		if groups[key] == nil {
-			groups[key] = &group{}
+			groups[key] = &group{kind: roleKind(what)}
 			order = append(order, key)
 		}
 		g := groups[key]
@@ -184,24 +240,44 @@ func (r *run) roleLogs() {
 			severity = event.Medium
 		}
 		text := strings.Join(g.words, ", then ")
-		r.emit(finding{rule: config.RoleChange, key: "log", severity: severity, summary: strings.ToUpper(text[:1]) + text[1:] + ".",
+		r.emit(finding{rule: config.RoleChange, kind: g.kind, key: "log", severity: severity, summary: strings.ToUpper(text[:1]) + text[1:] + ".",
 			after: map[string]any{"steps": g.words}, evidence: g.list, log: &g.last})
 	}
 }
 
 func (r *run) upgrade(config.Params) {
-	now := diff.CodeOf(r.Report)
-	before := now
+	now, evidence := r.code()
+	before, parts := now, false
 	if r.Memory.Code != nil {
 		before = *r.Memory.Code
-		for _, c := range diff.CompareCode(before, now) {
+		if r.silent(r.address.Hex()) {
+			now.Linked = maps.Clone(before.Linked)
+		}
+		old := before
+		if contract.IsSafe(r.Report) && r.on(config.SignerChange) {
+			old.Slots = nil // signer-change reports the code of a Safe
+		}
+		for _, c := range diff.CompareCode(old, now) {
+			c.Evidence = evidence
+			if len(c.Subjects) > 0 { // a linked contract
+				c.Evidence = nil
+			}
 			r.change(config.Upgrade, c)
+		}
+		parts = before.Facets != nil && now.Facets != nil && !maps.Equal(before.Facets, now.Facets)
+		// An answer that is missing once does not lose what was known
+		if now.Facets == nil {
+			now.Facets = before.Facets
+		}
+		if now.Slots == nil {
+			now.Slots = before.Slots
 		}
 	}
 	r.Memory.Code = &now
+	r.cuts(before.Facets != nil && r.Report.Upgradeability.Pattern == detect.Diamond, parts)
 	changes := r.changes
 	if !r.on(config.RoleChange) {
-		rights := diff.Rights(r.Report)
+		rights := r.rights()
 		if r.Memory.Rights != nil {
 			changes, r.Memory.Rights = diff.CompareRights(r.Memory.Rights, rights)
 		} else {
@@ -221,26 +297,48 @@ func (r *run) upgrade(config.Params) {
 		f := finding{rule: config.Upgrade, severity: event.High, log: &l}
 		switch to := l.address(0); {
 		case l.is(upgraded):
-			if to == now.Implementation && to != before.Implementation {
+			if to == now.Implementation && (to != before.Implementation || r.late(l)) {
 				continue
 			}
-			f.summary, f.after = "The code was upgraded to "+to+".", map[string]any{"implementation": to}
+			f.kind, f.summary, f.after = "Upgraded", "The code was upgraded to "+to+".", map[string]any{"implementation": to}
 		case l.is(beaconUpgraded):
-			if to == now.Beacon && to != before.Beacon {
+			if to == now.Beacon && (to != before.Beacon || r.late(l)) {
 				continue
 			}
-			f.summary, f.after = "The code now comes from the beacon "+to+".", map[string]any{"beacon": to}
+			f.kind, f.summary, f.after = "BeaconUpgraded", "The code now comes from the beacon "+to+".", map[string]any{"beacon": to}
 		case l.is(adminChanged):
 			to = l.address(1)
 			if slices.ContainsFunc(changes, func(c diff.Change) bool { return c.Upgrade && slices.Contains(c.Accounts(), to) }) {
 				continue
 			}
-			f.summary, f.before, f.after = "The proxy admin is now "+to+", was "+l.address(0)+".", map[string]any{"admin": l.address(0)}, map[string]any{"admin": to}
+			f.kind, f.summary, f.before, f.after = "AdminChanged", "The proxy admin is now "+to+", was "+l.address(0)+".", map[string]any{"admin": l.address(0)}, map[string]any{"admin": to}
 		default:
 			continue
 		}
 		r.emit(f)
 	}
+}
+
+// cuts reports changes of a diamond that the comparison does not show
+func (r *run) cuts(known, shown bool) {
+	var cuts []found
+	for _, l := range r.logs {
+		if l.account == r.address && l.is(diamondCut) && !r.late(l) {
+			cuts = append(cuts, l)
+		}
+	}
+	n := len(cuts)
+	if n == 0 || n == 1 && shown {
+		return
+	}
+	text := "diamondCut was called, but the list of functions and their code is the same as before or could not be read. The call itself can have run other code."
+	switch {
+	case n > 1:
+		text = fmt.Sprintf("diamondCut, which replaces parts of the code, was called %d times since the last check. Only the result is compared, not the steps.", n)
+	case !known:
+		text = "diamondCut was called, which replaces parts of the code."
+	}
+	r.emit(finding{rule: config.Upgrade, kind: "DiamondCut", severity: event.High, summary: text, after: map[string]any{"event": diamondCut}, log: &cuts[n-1]})
 }
 
 func (r *run) signerChange(config.Params) {
@@ -252,14 +350,28 @@ func (r *run) signerChange(config.Params) {
 			owners[i] = a.Hex()
 		}
 		return owners
-	})
+	}, r.runs)
 	if r.Memory.Signers == nil {
 		r.Memory.Signers = now
 		return
 	}
+	for address, old := range r.Memory.Signers {
+		signer, ok := now[address]
+		if !ok {
+			continue
+		}
+		if r.silent(address) {
+			old.Code = signer.Code // from the storage, not from an answer
+			signer = old
+		} else {
+			signer.WasSafe = signer.Kind != string(report.Safe) && r.wasSafe(address)
+		}
+		now[address] = signer
+	}
 	var changes []diff.Change
 	changes, r.Memory.Signers = diff.CompareSigners(r.Memory.Signers, now, r.Report)
 	for _, c := range changes {
+		c.Evidence = slices.Concat(r.proofs[c.Contract], r.evidence(c))
 		r.change(config.SignerChange, c)
 	}
 }

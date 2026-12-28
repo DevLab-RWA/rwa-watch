@@ -77,6 +77,7 @@ func Inspect(ctx context.Context, backend collect.Backend, address common.Addres
 	c.Listed = true // Has looks at the list only then
 	c.Listed = slices.ContainsFunc(administrative, c.Has)
 	access := detect.NewAccess(r, c)
+	in.itself(address)
 	in.named(access)
 	in.roles(access)
 	if len(in.report.Controls) == 0 && c.Proxy.Status == report.NotFound {
@@ -103,6 +104,25 @@ func (in *inspection) add(c report.Control, holders ...common.Address) {
 		c.Evidence = append(slices.Clone(c.Evidence), evidence...)
 	}
 	in.report.Controls = append(in.report.Controls, c)
+}
+
+// itself adds a target that is a Safe, an older wallet with several owners or a timelock, so that
+// its owners, threshold and delay are compared
+func (in *inspection) itself(address common.Address) {
+	via := map[report.Kind]string{report.Safe: "getOwners()", report.Multisig: "getOwners()", report.Timelock: "getMinDelay()"}
+	h, evidence := in.resolver.Holder(address)
+	if via[h.Kind] == "" {
+		return
+	}
+	in.report.Controls = append(in.report.Controls, report.Control{Action: Control, Status: report.Confirmed, Contract: address.Hex(),
+		Functions: []string{via[h.Kind]}, Mechanism: report.ByOwner, Via: via[h.Kind], Holders: []report.Holder{h}, Evidence: evidence})
+}
+
+// IsSafe tells that the target of a report is a Safe. Its code is compared together with its owners.
+func IsSafe(r *report.Report) bool {
+	return slices.ContainsFunc(r.Controls, func(c report.Control) bool {
+		return c.Action == Control && len(c.Holders) == 1 && c.Holders[0].Address == r.Subject.Address && c.Holders[0].Kind == report.Safe
+	})
 }
 
 // named takes the addresses that functions such as owner() return
@@ -159,9 +179,6 @@ func (in *inspection) upgrade(access *detect.Access) {
 	switch {
 	case p.Status != report.Confirmed:
 		in.add(control)
-		if p.Status == report.Undetermined {
-			in.limit("it is not clear whether the code can be replaced: " + p.Reason)
-		}
 		return
 	case p.Admin != (common.Address{}):
 		control.Mechanism, control.Via = report.ByAdmin, "proxy admin slot"

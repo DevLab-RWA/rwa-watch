@@ -19,7 +19,6 @@ import (
 	"github.com/devlab-rwa/rwa-watch/pkg/diff"
 	"github.com/devlab-rwa/rwa-watch/pkg/event"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // Memory is what rules keep between cycles. A nil part means there is nothing to compare with yet.
@@ -37,6 +36,9 @@ type Memory struct {
 	Active map[string][]string `json:"active,omitempty"`
 	// Contracts are read for events
 	Contracts map[string][]string `json:"contracts,omitempty"`
+	Recent    map[string]Recent   `json:"recent,omitempty"`
+	// Silent are contracts whose answers could not be read
+	Silent []string `json:"silent,omitempty"`
 }
 
 // Document is a published disclosure
@@ -78,7 +80,11 @@ type Input struct {
 	// From is the last block already checked. Without Compare there is none.
 	From    uint64
 	Compare bool
-	Memory  *Memory
+	// Tail is how many blocks up to From are read again
+	Tail   uint64
+	Memory *Memory
+	// Silent tells that the answers of a contract could not be read in this check
+	Silent func(address string) bool
 	// Fetch downloads a disclosure document
 	Fetch func(ctx context.Context, uri string) ([]byte, error)
 }
@@ -94,6 +100,9 @@ type found struct {
 	collect.Log
 }
 
+// late tells that the node gave the log only after its block was checked. The comparison has seen its effect.
+func (r *run) late(l found) bool { return l.Block <= r.From }
+
 type run struct {
 	Input
 	ctx     context.Context
@@ -103,19 +112,22 @@ type run struct {
 	headers map[uint64]collect.Header
 	changes []diff.Change // rights that changed in this cycle
 	result  Result
-	counts  map[string]int
+	sources map[string]string            // rule by event
+	waiting map[string][]finding         // by rule
+	proofs  map[string][]report.Evidence // reads that show whose code an address runs
 	err     error
 }
 
 const (
 	maxPerRule  = 50
+	maxListed   = 500  // of the findings above that limit
 	maxEvidence = 8192 // characters of one answer
 )
 
 // Run compares the token with the memory and updates the memory
 func Run(ctx context.Context, in Input) (Result, error) {
 	r := &run{Input: in, ctx: ctx, token: adapter.Open(in.Reader, in.Report), address: common.HexToAddress(in.Report.Subject.Address),
-		headers: map[uint64]collect.Header{in.Head.Number: in.Head}, counts: map[string]int{}}
+		headers: map[uint64]collect.Header{in.Head.Number: in.Head}, sources: map[string]string{}, waiting: map[string][]finding{}, proofs: map[string][]report.Evidence{}}
 	if r.Memory.Active == nil {
 		r.Memory.Active = map[string][]string{}
 	}
@@ -163,9 +175,8 @@ func Run(ctx context.Context, in Input) (Result, error) {
 	}
 	r.Memory.Supply = in.Report.Subject.TotalSupply
 	for _, rule := range config.Rules {
-		if more := r.counts[rule.Name] - maxPerRule; more > 0 {
-			r.counts[rule.Name] = 0
-			r.emit(finding{rule: rule.Name, key: "more", severity: event.High, summary: fmt.Sprintf("%d more changes of this kind happened up to this block; look at the contract.", more)})
+		if r.publish(rule.Name); r.err != nil {
+			return Result{}, fmt.Errorf("%s: %w", rule.Name, r.err)
 		}
 	}
 	slices.SortStableFunc(r.result.Events, func(a, b event.Event) int { return cmp.Compare(a.Block, b.Block) })
@@ -180,6 +191,8 @@ func (r *run) note(rule, format string, args ...any) {
 
 type finding struct {
 	rule, key     string
+	kind          string // groups findings when there are too many
+	compared      bool   // from the comparison of two checks, whose number is limited by the report
 	severity      event.Severity
 	summary       string
 	before, after map[string]any
@@ -187,10 +200,92 @@ type finding struct {
 	log           *found
 }
 
-func (r *run) emit(f finding) {
-	if r.counts[f.rule]++; r.counts[f.rule] > maxPerRule {
+func (r *run) emit(f finding) { r.waiting[f.rule] = append(r.waiting[f.rule], f) }
+
+// publish makes events of the findings of a rule. The ones above the limit are only counted.
+func (r *run) publish(rule string) {
+	shown, rest := choose(r.waiting[rule])
+	for _, f := range shown {
+		r.event(f)
+	}
+	if len(rest) == 0 {
 		return
 	}
+	counts := map[string]int{}
+	var kinds []string
+	for _, f := range rest {
+		if counts[f.kind]++; counts[f.kind] == 1 {
+			kinds = append(kinds, f.kind)
+		}
+	}
+	slices.SortStableFunc(kinds, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
+	for i, k := range kinds {
+		kinds[i] = fmt.Sprintf("%s (%d)", event.Clean(cmp.Or(k, "other"), 80), counts[k])
+	}
+	if n := len(kinds); n > 10 {
+		kinds = append(kinds[:10], fmt.Sprintf("%d more kinds", n-10))
+	}
+	list := make([]string, 0, min(len(rest), maxListed))
+	for _, f := range rest[:cap(list)] {
+		text := event.Clean(f.summary, 300)
+		if f.log != nil {
+			text = fmt.Sprintf("block %d: %s", f.log.Block, text)
+		}
+		list = append(list, text)
+	}
+	r.event(finding{rule: rule, key: "more", severity: event.High, after: map[string]any{"notShown": len(rest), "kinds": kinds, "changes": list},
+		summary: fmt.Sprintf("%d more changes happened up to this block; look at the contract. Not shown: %s.", len(rest), strings.Join(kinds, ", "))})
+}
+
+// choose keeps every finding of the comparison and up to maxPerRule others. It takes those from
+// every kind in turn, important kinds first, so that many small changes do not hide a different one.
+func choose(list []finding) (shown, rest []finding) {
+	others := 0
+	for _, f := range list {
+		if !f.compared {
+			others++
+		}
+	}
+	if others <= maxPerRule {
+		return list, nil
+	}
+	type group struct {
+		severity event.Severity
+		kind     string
+	}
+	members := map[group][]int{}
+	var order []group
+	for i, f := range list {
+		if f.compared {
+			continue
+		}
+		g := group{f.severity, f.kind}
+		if members[g] == nil {
+			order = append(order, g)
+		}
+		members[g] = append(members[g], i)
+	}
+	rank := map[event.Severity]int{event.High: 0, event.Medium: 1, event.Info: 2}
+	slices.SortStableFunc(order, func(a, b group) int { return cmp.Compare(rank[a.severity], rank[b.severity]) })
+	keep := map[int]bool{}
+	for turn := 0; len(keep) < maxPerRule; turn++ {
+		for _, g := range order {
+			if turn < len(members[g]) && len(keep) < maxPerRule {
+				keep[members[g][turn]] = true
+			}
+		}
+	}
+	for i, f := range list {
+		if f.compared || keep[i] {
+			shown = append(shown, f)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	return shown, rest
+}
+
+func (r *run) event(f finding) {
 	at := r.Head
 	if f.log != nil {
 		var err error
@@ -262,17 +357,19 @@ const (
 	upgraded       = "Upgraded(address)"
 	adminChanged   = "AdminChanged(address,address)"
 	beaconUpgraded = "BeaconUpgraded(address)"
+	diamondCut     = "DiamondCut((address,uint8,bytes4[])[],address,bytes)"
 	disclosureSet  = "DisclosureURIUpdated(string)"
 )
 
 // plan names the events to read from each contract
 func (r *run) plan() map[common.Address][]string {
 	plan := map[common.Address][]string{}
-	add := func(account common.Address, signatures ...string) {
+	add := func(rule string, account common.Address, signatures ...string) {
 		if account == (common.Address{}) {
 			return
 		}
 		for _, s := range signatures {
+			r.sources[s] = rule
 			if !slices.Contains(plan[account], s) {
 				plan[account] = append(plan[account], s)
 			}
@@ -292,128 +389,36 @@ func (r *run) plan() map[common.Address][]string {
 			contracts = append(contracts, r.token.Redemptions.Contract.Hex())
 		}
 		for _, c := range contracts {
-			add(common.HexToAddress(c), roleGranted, roleRevoked, newOwner)
+			add(config.RoleChange, common.HexToAddress(c), roleGranted, roleRevoked, newOwner)
 		}
-		add(r.address, minterSet, minterRemoved, agentAdded, agentRemoved)
+		add(config.RoleChange, r.address, minterSet, minterRemoved, agentAdded, agentRemoved)
 	}
 	if r.on(config.Upgrade) {
-		add(r.address, upgraded, adminChanged, beaconUpgraded)
+		add(config.Upgrade, r.address, upgraded, adminChanged, beaconUpgraded, diamondCut)
 	}
 	if r.on(config.Enforcement) {
 		for signature := range enforcement {
-			add(r.address, signature)
+			add(config.Enforcement, r.address, signature)
 		}
 	}
 	if a := r.token.Auditor; a != nil && r.on(config.AuditorChange) {
-		add(a.Contract, a.Scheduled, a.Changed, a.Cancelled)
+		add(config.AuditorChange, a.Contract, a.Scheduled, a.Changed, a.Cancelled)
 	}
 	if s := r.token.Supply; s != nil && r.on(config.SupplyAttestation) {
-		add(s.Contract, s.Minted, s.Burned)
-		add(r.address, transfer)
+		add(config.SupplyAttestation, s.Contract, s.Minted, s.Burned)
+		add(config.SupplyAttestation, r.address, transfer)
 	}
 	if a := r.token.Allowlist; a != nil && r.on(config.AllowlistFreshness) {
-		add(a.Registry, a.Changed)
+		add(config.AllowlistFreshness, a.Registry, a.Changed)
 	}
 	if r.on(config.DisclosureChange) {
-		add(r.address, disclosureSet)
+		add(config.DisclosureChange, r.address, disclosureSet)
 	}
 	for _, list := range plan {
 		slices.Sort(list)
 	}
 	return plan
 }
-
-// read loads the events since the last cycle, also from contracts the token used before
-func (r *run) read(plan map[common.Address][]string) error {
-	accounts := map[common.Address][]string{}
-	for a, s := range r.Memory.Contracts {
-		accounts[common.HexToAddress(a)] = s
-	}
-	for a, s := range plan {
-		accounts[a] = s
-	}
-	for account, signatures := range accounts {
-		list, err := Logs(r.ctx, r.Backend, account, signatures, r.From+1, r.Head.Number)
-		if err != nil {
-			return err
-		}
-		for _, l := range list {
-			r.logs = append(r.logs, found{account, l})
-		}
-	}
-	slices.SortFunc(r.logs, func(a, b found) int {
-		return cmp.Or(cmp.Compare(a.Block, b.Block), cmp.Compare(a.Index, b.Index))
-	})
-	return nil
-}
-
-// Watched tells whether anything happened that needs a full cycle now. Transfers alone do not.
-func Watched(ctx context.Context, backend collect.Backend, contracts map[string][]string, from, to uint64) (bool, error) {
-	first, err := First(ctx, backend, contracts, from, to)
-	return first != 0, err
-}
-
-// First is the earliest block with such an event, 0 if there is none
-func First(ctx context.Context, backend collect.Backend, contracts map[string][]string, from, to uint64) (first uint64, err error) {
-	for account, signatures := range contracts {
-		signatures = slices.DeleteFunc(slices.Clone(signatures), func(s string) bool { return s == transfer })
-		list, err := Logs(ctx, backend, common.HexToAddress(account), signatures, from, to)
-		if err != nil {
-			return 0, err
-		}
-		for _, l := range list {
-			if first == 0 || l.Block < first {
-				first = l.Block
-			}
-		}
-	}
-	return first, nil
-}
-
-const maxLogRequests = 3000
-
-// Pauses before asking a busy node again, so that a long read does not start anew
-var logPauses = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute}
-
-// Logs reads events in ranges the node accepts. Unlike a report, a rule cannot work with a part.
-func Logs(ctx context.Context, backend collect.Backend, account common.Address, signatures []string, from, to uint64) ([]collect.Log, error) {
-	topics := make([]common.Hash, len(signatures))
-	for i, s := range signatures {
-		topics[i] = topic(s)
-	}
-	var all []collect.Log
-	if len(topics) == 0 || from > to {
-		return nil, nil
-	}
-	size, failures := to-from+1, 0
-	for range maxLogRequests {
-		size = min(size, to-from+1)
-		list, err := backend.Logs(ctx, account, topics, from, from+size-1)
-		switch {
-		case err == nil:
-			all, failures = append(all, list...), 0
-			if from += size; from > to {
-				return all, nil
-			}
-		case ctx.Err() != nil:
-			return nil, ctx.Err()
-		case !isRange(err) && failures < len(logPauses):
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(logPauses[failures]):
-			}
-			failures++
-		case size == 1 || !isRange(err):
-			return nil, fmt.Errorf("the node does not give the events of block %d: %w", from, err)
-		default:
-			size = shorter(size)
-		}
-	}
-	return nil, fmt.Errorf("blocks %d to %d still have to be read, and the node gives them in pieces that are too small", from, to)
-}
-
-func topic(signature string) common.Hash { return crypto.Keccak256Hash([]byte(signature)) }
 
 // is compares the first topic of a log
 func (f found) is(signature string) bool { return len(f.Topics) > 0 && f.Topics[0] == topic(signature) }

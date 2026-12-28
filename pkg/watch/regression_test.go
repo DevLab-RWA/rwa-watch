@@ -231,7 +231,7 @@ func TestPermanentGap(t *testing.T) {
 	e.expect(e.next(), "role-change medium: Rights to mint changed. It is no longer clear")
 	e.expect(e.next())
 	k.Func("freeze(address)", refuse)
-	e.expect(e.next(), "role-change medium: There is a new function to freeze, and it is not clear")
+	e.expect(e.next(), "role-change medium: There is a new function to freeze, and it is not clear", "upgrade high: The code at the address of the contract itself")
 	e.expect(e.next())
 }
 

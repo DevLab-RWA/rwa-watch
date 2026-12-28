@@ -3,6 +3,7 @@ package rules
 import (
 	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/devlab-rwa/rwa-inspect/pkg/collect"
 	"github.com/devlab-rwa/rwa-inspect/pkg/report"
@@ -59,7 +60,8 @@ func (r *run) enforcement(config.Params) {
 		for signature, e := range enforcement {
 			if l.is(signature) {
 				seen = seen || signature == "Paused(address)" || signature == "Pause()" || signature == "Unpaused(address)" || signature == "Unpause()"
-				r.emit(finding{rule: config.Enforcement, severity: e.severity, summary: e.text(r, l), after: map[string]any{"event": signature}, log: &l})
+				name, _, _ := strings.Cut(signature, "(")
+				r.emit(finding{rule: config.Enforcement, kind: name, severity: e.severity, summary: e.text(r, l), after: map[string]any{"event": signature}, log: &l})
 			}
 		}
 	}
@@ -100,8 +102,12 @@ func (r *run) supplyAttestation(config.Params) {
 		n := l.number(s.MintedAt)
 		if burn {
 			n = l.number(s.BurnedAt)
+		}
+		switch {
+		case r.late(l): // the supply of the last check already had it
+		case burn:
 			sum.Sub(sum, n)
-		} else {
+		default:
 			sum.Add(sum, n)
 		}
 		approved[change{l.Block, burn, n.String()}]++
@@ -126,7 +132,7 @@ func (r *run) supplyAttestation(config.Params) {
 		if burn {
 			word = "burned"
 		}
-		r.emit(finding{rule: config.SupplyAttestation, severity: event.High, log: &l, after: map[string]any{"amount": n.String()},
+		r.emit(finding{rule: config.SupplyAttestation, kind: word, severity: event.High, log: &l, after: map[string]any{"amount": n.String()},
 			summary: r.amount(n) + " were " + word + " without an event that shows the auditor's approval."})
 	}
 	before, ok := new(big.Int).SetString(r.Memory.Supply, 10)

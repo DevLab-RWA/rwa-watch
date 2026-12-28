@@ -202,12 +202,9 @@ func notes(res watch.Result) []string {
 	return slices.DeleteFunc(slices.Clone(res.Notes), func(n string) bool { return strings.Contains(n, "applies only to") })
 }
 
-// staleAfter is the age of a settled block that points to a stuck node or chain
-const staleAfter = 6 * time.Hour
-
 func describe(res watch.Result) string {
 	text := progress(res)
-	if at := time.Unix(int64(res.Time), 0); time.Since(at) > staleAfter {
+	if at := time.Unix(int64(res.Time), 0); time.Since(at) > watch.StaleAfter {
 		text += "; this block is from " + at.UTC().Format(time.RFC3339) + ", so the node may be stuck"
 	}
 	return text
@@ -298,7 +295,7 @@ func (a *app) serve(ctx context.Context) error {
 				metrics.Set("rwa_watch_last_success_timestamp_seconds", float64(time.Now().Unix()), "target", t.Name)
 				metrics.Set("rwa_watch_last_block", float64(res.Block), "target", t.Name)
 				metrics.Set("rwa_watch_last_block_timestamp_seconds", float64(res.Time), "target", t.Name)
-				if !res.Same || time.Since(time.Unix(int64(res.Time), 0)) > staleAfter {
+				if !res.Same || time.Since(time.Unix(int64(res.Time), 0)) > watch.StaleAfter {
 					a.log("%s: %s", t.Name, describe(res))
 					list := notes(res)
 					if now := strings.Join(list, "\n"); now != last {
@@ -425,9 +422,15 @@ func (a *app) replay(ctx context.Context, name string, from, to, step uint64, fa
 		return fail(err)
 	}
 	w.State = &watch.Memory{}
-	status := exitOK
+	status, noted := exitOK, map[string]bool{}
 	err = w.Replay(ctx, from, to, step, func(res watch.Result) {
 		a.log("%s: %s", w.Target.Name, progress(res))
+		for _, n := range notes(res) {
+			if !noted[n] {
+				noted[n] = true
+				a.log("%s: %s", w.Target.Name, n)
+			}
+		}
 		for _, e := range res.Events {
 			status = exitEvents
 			if err := sink.Print(a.stdout, e, a.json); err != nil {
