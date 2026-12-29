@@ -412,6 +412,7 @@ func TestDecoy(t *testing.T) {
 var (
 	implementationSlot = common.HexToHash("0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc")
 	adminSlot          = common.HexToHash("0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103")
+	authoritySlot      = common.HexToHash("0x821f3e4d3d679f19eacc940c87acf846ea6eae24a63058ea750304437a62aafc")
 )
 
 // A proxy with an admin runs a contract whose owner can also replace the code
@@ -438,6 +439,40 @@ func TestTwoWaysToUpgrade(t *testing.T) {
 				t.Error(summary(got))
 			}
 			e.expect(e.next())
+		})
+	}
+}
+
+// The holder of the right to upgrade is known, so no note says that it is not
+func TestAdminOfProxyIsNamed(t *testing.T) {
+	for via, start := range map[string]func(k *fakechain.Contract, admin common.Address) *fakechain.Contract{
+		"proxy admin slot": func(k *fakechain.Contract, admin common.Address) *fakechain.Contract {
+			k.Storage[implementationSlot], k.Storage[adminSlot] = common.BytesToHash(two[:]), common.BytesToHash(admin[:])
+			return fakechain.New()
+		},
+		"implementation authority": func(k *fakechain.Contract, admin common.Address) *fakechain.Contract {
+			k.Storage[authoritySlot] = common.BytesToHash(admin[:])
+			authority := fakechain.New()
+			authority.Set("getTokenImplementation()", fakechain.Address(two))
+			return authority
+		},
+	} {
+		t.Run(via, func(t *testing.T) {
+			k := fakechain.New()
+			k.Code = []byte{0xf4}
+			e := contract(t, k)
+			logic := fakechain.New()
+			logic.Owned(alice, "sweep()")
+			k.Owned(alice, "sweep()")
+			e.chain.Contracts[one], e.chain.Contracts[two] = start(k, one), logic
+			res, err := e.w.Cycle(context.Background())
+			if err != nil || len(res.Events) != 0 || len(res.Notes) != 0 {
+				t.Fatal(res.Notes, res.Events, err)
+			}
+			e.chain.Contracts[vault] = start(k, vault)
+			if got := e.next(); !has(got, "New: "+vault.Hex()+" ("+via+")") {
+				t.Error(summary(got))
+			}
 		})
 	}
 }

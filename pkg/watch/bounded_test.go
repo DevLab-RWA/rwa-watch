@@ -101,16 +101,17 @@ func TestGeneralLimitations(t *testing.T) {
 // answers gives the same answer to every call and counts the calls
 type answers struct {
 	collect.Backend
-	output []byte
-	err    error
-	calls  map[common.Address]int
+	output  []byte
+	refusal bool
+	err     error
+	calls   map[common.Address]int
 }
 
 func (a answers) Call(_ context.Context, _, to common.Address, _ []byte, _ uint64) (collect.CallResult, error) {
 	if a.calls[to]++; to == (common.Address{}) {
 		return collect.CallResult{}, nil
 	}
-	return collect.CallResult{Output: a.output}, a.err
+	return collect.CallResult{Output: a.output, Reverted: a.refusal}, a.err
 }
 
 func TestManySlowContracts(t *testing.T) {
@@ -133,6 +134,20 @@ func TestManySlowContracts(t *testing.T) {
 	}
 	if n := len(b.unread()); n != 11 || !strings.Contains(b.notes()[0], "and 6 more") {
 		t.Errorf("%d %q", n, b.notes())
+	}
+}
+
+// After the memory of a check is used up, a cut list is unreadable, but a cut refusal is still a refusal
+func TestLongRefusalIsAnAnswer(t *testing.T) {
+	for _, refusal := range []bool{true, false} {
+		b := newBounded(answers{output: make([]byte, maxReason+1), refusal: refusal, calls: map[common.Address]int{}}, nil)
+		b.kept = maxKept + 1
+		if _, err := b.Call(context.Background(), common.Address{}, common.Address{19: 1}, nil, 1); err != nil {
+			t.Fatal(err)
+		}
+		if silent := len(b.unread()) == 1; silent == refusal {
+			t.Errorf("refusal %t: silent %t", refusal, silent)
+		}
 	}
 }
 
