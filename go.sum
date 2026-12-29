@@ -14,8 +14,8 @@ github.com/decred/dcrd/dcrec/secp256k1/v4 v4.0.1 h1:YLtO71vCjJRCBcrPMtQ9nqBsqpA1
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.0.1/go.mod h1:hyedUtir6IdtD/7lIxGeCxkaw7y45JueMRL4DIyJDKs=
 github.com/devlab-rwa/rwa-disclosure v1.0.0 h1:pkPNItjsSO6zR0kXS2A7wkytqW/8K9JT1wIEw1dpi3M=
 github.com/devlab-rwa/rwa-disclosure v1.0.0/go.mod h1:t1Uj+NG6EAMkpZAi84Dxillp0sKe1XPILBKIKGx4A8I=
-github.com/devlab-rwa/rwa-inspect v1.0.0 h1:8BjVBU7TvzI10O8TSLmTq6Y/KOYxCqQV8qCi6qn7vds=
-github.com/devlab-rwa/rwa-inspect v1.0.0/go.mod h1:/zBOMI4WIp9L0rDJ0FYgRZCdpUavYQ0hVwEblN6ijEA=
+github.com/devlab-rwa/rwa-inspect v1.1.0 h1:0t6SXRzkmSSLTuJUJBggMVvk7BHzH1FYDdpT1LZ1RkQ=
+github.com/devlab-rwa/rwa-inspect v1.1.0/go.mod h1:/zBOMI4WIp9L0rDJ0FYgRZCdpUavYQ0hVwEblN6ijEA=
 github.com/devlab-rwa/rwa-spec v1.0.0 h1:Rt5hLMdVMJvzKpU7mqVkl7KkoTEK5+jRp4ks8OFjZ4s=
 github.com/devlab-rwa/rwa-spec v1.0.0/go.mod h1:l1qCrZPHpAdjCrsMtvOJeZ+hTR1aEo21FU6GAlhDeTU=
 github.com/dlclark/regexp2 v1.11.0 h1:G/nrcoOa7ZXlpoa/91N3X7mM3r8eIlMBBJZvsz/mxKI=

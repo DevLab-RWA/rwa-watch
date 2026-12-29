@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/devlab-rwa/rwa-disclosure v1.0.0
-	github.com/devlab-rwa/rwa-inspect v1.0.0
+	github.com/devlab-rwa/rwa-inspect v1.1.0
 	github.com/ethereum/go-ethereum v1.17.4
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	go.etcd.io/bbolt v1.5.1
