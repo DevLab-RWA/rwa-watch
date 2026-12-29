@@ -176,31 +176,34 @@ func (in *inspection) upgrade(access *detect.Access) {
 	}
 	in.report.Upgradeability = u
 	control := report.Control{Action: report.Upgrade, Status: p.Status, Contract: contract.Hex(), Reason: p.Reason, Evidence: p.Evidence}
-	switch {
-	case p.Status != report.Confirmed:
+	if p.Status != report.Confirmed {
 		in.add(control)
 		return
+	}
+	hold := func(address common.Address, via string) {
+		c := control
+		c.Mechanism, c.Via = report.ByAdmin, via
+		in.add(c, address)
+	}
+	for _, account := range p.Keys {
+		hold(account, detect.ByKey)
+	}
+	known := len(p.Keys) > 0 || p.Admin != (common.Address{})
+	switch {
 	case p.Admin != (common.Address{}):
-		control.Mechanism, control.Via = report.ByAdmin, "proxy admin slot"
+		via := "proxy admin slot"
 		if p.Pattern == detect.ERC3643Proxy {
-			control.Via = "implementation authority"
+			via = "implementation authority"
 		}
-		in.add(control, p.Admin)
-		return
+		hold(p.Admin, via)
 	case p.Beacon != (common.Address{}):
 		access = detect.NewAccess(in.r, detect.Load(in.r, p.Beacon, "implementation()"))
 		in.limit(access.Notes...)
 	}
-	known := false
-	for _, f := range p.UpgradeCalls() {
-		if !access.Contract.Listed || !access.Contract.Has(f.Signature) {
-			continue
-		}
-		for _, found := range access.Probe(f) {
-			known = known || found.Status == report.Confirmed
-			in.add(report.Control{Action: report.Upgrade, Status: found.Status, Contract: access.Contract.Address.Hex(), Functions: []string{f.Signature},
-				Mechanism: found.Mechanism, Via: found.Via, Reason: found.Reason, Evidence: found.Evidence}, found.Holders...)
-		}
+	for _, found := range access.ProbeUpgrade(p) {
+		known = known || found.Status == report.Confirmed
+		in.add(report.Control{Action: report.Upgrade, Status: found.Status, Contract: access.Contract.Address.Hex(), Functions: []string{found.Function.Signature},
+			Mechanism: found.Mechanism, Via: found.Via, Reason: found.Reason, Evidence: found.Evidence}, found.Holders...)
 	}
 	if !known {
 		in.limit("the code can be replaced, but it is not clear by whom")

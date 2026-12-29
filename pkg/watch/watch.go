@@ -95,6 +95,9 @@ func limits(rep *report.Report, code *diff.Code) []string {
 		}
 		list = append(list, text)
 	}
+	if code != nil && code.Unread {
+		list = append(list, "the list of functions the contract gives could not be read, so replaced parts of its code cannot be seen")
+	}
 	return list
 }
 

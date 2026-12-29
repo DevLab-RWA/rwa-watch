@@ -65,6 +65,8 @@ type Code struct {
 	ImplementationHash string `json:"implementationHash,omitempty"`
 	// Facets are the functions of each contract a diamond consists of
 	Facets map[string]string `json:"facets,omitzero"`
+	// Unread is true when the diamond gave no readable list of them
+	Unread bool `json:"unread,omitempty"`
 	// Runs are the contracts in the slots that the code of the proxy names
 	Runs string `json:"runs,omitempty"`
 	// Slots are contracts named in the storage of a proxy of an unknown design
@@ -549,7 +551,7 @@ func CompareCode(before, after Code) []Change {
 	var list []Change
 	b, a := before, after
 	for _, c := range []*Code{&b, &a} {
-		c.Linked, c.Facets, c.Slots, c.Hash, c.ImplementationHash, c.Runs = nil, nil, nil, "", "", ""
+		c.Linked, c.Facets, c.Slots, c.Hash, c.ImplementationHash, c.Runs, c.Unread = nil, nil, nil, "", "", "", false
 	}
 	if fmt.Sprint(b) != fmt.Sprint(a) {
 		c := Change{Before: b, After: a, Summary: "The code changed."}

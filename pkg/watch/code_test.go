@@ -408,3 +408,131 @@ func TestDecoy(t *testing.T) {
 		}
 	}
 }
+
+var (
+	implementationSlot = common.HexToHash("0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc")
+	adminSlot          = common.HexToHash("0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103")
+)
+
+// A proxy with an admin runs a contract whose owner can also replace the code
+func TestTwoWaysToUpgrade(t *testing.T) {
+	const upgradeCall = "upgradeToAndCall(address,bytes)"
+	for name, start := range map[string]func(*testing.T, *fakechain.Contract) *env{"contract": contract, "token": func(t *testing.T, k *fakechain.Contract) *env {
+		e := setup(t, only(config.Upgrade))
+		e.chain.Contracts[token] = k
+		return e
+	}} {
+		t.Run(name, func(t *testing.T) {
+			k, logic := fakechain.Token(), fakechain.Token()
+			k.Owned(alice, upgradeCall)
+			logic.Owned(alice, upgradeCall)
+			k.Code = append(k.Code, 0xf4)
+			k.Storage[implementationSlot], k.Storage[adminSlot] = common.BytesToHash(one[:]), common.BytesToHash(vault[:])
+			e := start(t, k)
+			e.chain.Contracts[one] = logic
+			e.expect(e.cycle())
+			e.expect(e.next())
+			k.Owned(bob, upgradeCall)
+			got := e.next()
+			if !has(got, "Rights to upgrade", "New: "+bob.Hex(), "Gone: "+alice.Hex()) {
+				t.Error(summary(got))
+			}
+			e.expect(e.next())
+		})
+	}
+}
+
+// The key of an account can name other code at any time (EIP-7702)
+func TestAccountWithCode(t *testing.T) {
+	runs := func(a common.Address) []byte { return append([]byte{0xef, 0x01, 0x00}, a[:]...) }
+	k, logic := fakechain.New(), fakechain.New()
+	k.Owned(alice, "sweep()")
+	logic.Owned(alice, "sweep()")
+	k.Code = runs(one)
+	e := contract(t, k)
+	e.chain.Contracts[one], e.chain.Contracts[two] = logic, logic
+	res, err := e.w.Cycle(context.Background())
+	if err != nil || len(res.Events) != 0 || len(res.Notes) != 0 {
+		t.Fatal(res.Notes, res.Events, err)
+	}
+	e.expect(e.next())
+	k.Code = runs(two)
+	if got := e.next(); !has(got, "The code was upgraded to "+two.Hex()) {
+		t.Error(summary(got))
+	}
+	e.expect(e.next())
+}
+
+// The code behind a proxy becomes an account whose key can name other code
+func TestImplementationIsAccount(t *testing.T) {
+	k, logic := fakechain.New(), fakechain.New()
+	k.Code = []byte{0xf4}
+	k.Storage[implementationSlot], k.Storage[adminSlot] = common.BytesToHash(one[:]), common.BytesToHash(alice[:])
+	e := contract(t, k)
+	e.chain.Contracts[one], e.chain.Contracts[two] = logic, fakechain.New()
+	e.expect(e.cycle())
+	logic.Code = append([]byte{0xef, 0x01, 0x00}, two[:]...)
+	if got := e.next(); !has(got, "Rights to upgrade", "New: "+one.Hex()+" (key of an account") {
+		t.Error(summary(got))
+	}
+	e.expect(e.next())
+}
+
+// The diamond uses up what one check keeps, so its long list of functions is cut
+func TestListOfFunctionsIsCut(t *testing.T) {
+	var functions []string
+	for i := range 200 {
+		functions = append(functions, fmt.Sprintf("f%d()", i))
+	}
+	k := fakechain.New()
+	k.Owned(alice, cutCall)
+	k.Code = append(k.Code, 0xf4)
+	k.Set("facets()", facetList(part{one, functions}))
+	k.Set("hasRole(bytes32,address)", fakechain.Uint(0))
+	k.Set("getRoleAdmin(bytes32)", fakechain.Uint(0))
+	k.Set("getRoleMemberCount(bytes32)", fakechain.Uint(50))
+	for _, name := range []string{"MINTER_ROLE", "BURNER_ROLE", "PAUSER_ROLE", "UPGRADER_ROLE", "FREEZER_ROLE"} {
+		h := crypto.Keccak256Hash([]byte(name))
+		k.Set(name+"()", h[:])
+	}
+	k.Set("getRoleMember(bytes32,uint256)", []byte{1})
+	e := contract(t, k)
+	e.chain.Contracts[one], e.chain.Contracts[two] = fakechain.New(), fakechain.New()
+	e.cycle()
+	e.expect(e.next())
+
+	k.Set("facets()", facetList(part{two, functions}))
+	k.Set("getRoleMember(bytes32,uint256)", make([]byte, 128<<10))
+	if got := e.next(); !has(got, "The answers of "+token.Hex()+" are too long") || has(got, "readable list") {
+		t.Error(summary(got))
+	}
+	k.Set("getRoleMember(bytes32,uint256)", []byte{1})
+	if got := e.next(); !has(got, "Parts of the code were replaced") || !has(got, "can be read again") {
+		t.Error(summary(got))
+	}
+}
+
+// The list still looks like one of a diamond, but its addresses cannot be read
+func TestListOfFunctionsIsUnreadable(t *testing.T) {
+	list := func(facet common.Address, extra byte) []byte {
+		out := facetList(part{facet, []string{"deposit(uint256)"}})
+		out[3*32] = extra // the first byte of the address
+		return out
+	}
+	k := fakechain.New()
+	k.Owned(alice, cutCall)
+	k.Code = append(k.Code, 0xf4)
+	k.Set("facets()", list(one, 0))
+	e := contract(t, k)
+	e.chain.Contracts[one], e.chain.Contracts[two] = fakechain.New(), fakechain.New()
+	e.expect(e.cycle())
+	k.Set("facets()", list(two, 1))
+	e.expect(e.next(), "upgrade high: no longer gives a readable list of its functions")
+	e.chain.Latest, e.chain.Finalized = e.chain.Latest+10, e.chain.Finalized+10
+	res, err := e.w.Cycle(context.Background())
+	if err != nil || len(res.Events) != 0 || !strings.Contains(strings.Join(res.Notes, ""), "list of functions the contract gives could not be read") {
+		t.Error(res.Events, res.Notes, err)
+	}
+	k.Set("facets()", list(two, 0))
+	e.expect(e.next(), "upgrade high: Parts of the code were replaced")
+}

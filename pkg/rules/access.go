@@ -265,6 +265,10 @@ func (r *run) upgrade(config.Params) {
 			r.change(config.Upgrade, c)
 		}
 		parts = before.Facets != nil && now.Facets != nil && !maps.Equal(before.Facets, now.Facets)
+		if now.Unread && !before.Unread && !r.silent(r.address.Hex()) {
+			r.emit(finding{rule: config.Upgrade, kind: "facets", key: "unread", severity: event.High, evidence: evidence,
+				summary: "The contract no longer gives a readable list of its functions, so replaced parts of its code cannot be seen until it does."})
+		}
 		// An answer that is missing once does not lose what was known
 		if now.Facets == nil {
 			now.Facets = before.Facets

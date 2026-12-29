@@ -76,8 +76,8 @@ func (b *bounded) Call(ctx context.Context, from, to common.Address, data []byte
 		}
 		res, err = b.Backend.Call(ctx, from, to, data, block)
 	}
-	limit := maxAnswer
-	if res.Reverted || b.kept > maxKept {
+	limit, spent := maxAnswer, b.kept > maxKept
+	if res.Reverted || spent {
 		limit = maxReason
 	}
 	if n := len(res.Output); n > limit {
@@ -85,7 +85,7 @@ func (b *bounded) Call(ctx context.Context, from, to common.Address, data []byte
 		res.Output = bytes.Clone(res.Output[:limit])
 		b.long[to] += n
 		b.longs += n
-		b.silent[to] = b.long[to] > maxLong || b.longs > maxLongs
+		b.silent[to] = spent && !res.Reverted || b.long[to] > maxLong || b.longs > maxLongs
 	}
 	b.kept += len(res.Output)
 	return res, nil

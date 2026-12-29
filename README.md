@@ -189,6 +189,9 @@ Events with the rule `check-failed` are about the checks themselves and cannot b
 
 Another event says when this is over. If you restart `run` while its checks fail, that second event does not come.
 
+A new version can see more than the old one. After an update, the first check can report a right to upgrade that was there
+before but was not shown.
+
 ### Calendars
 
 A daily price is not updated on weekends, so its age alone would cause false alarms. With `weekdays`, the hours of Saturday

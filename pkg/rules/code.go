@@ -36,6 +36,7 @@ func (r *run) code() (diff.Code, []report.Evidence) {
 	case c.Pattern == detect.Diamond:
 		reply := r.Reader.Call(r.address, "facets()")
 		evidence, c.Facets = append(evidence, reply.Evidence), facets(reply.Output)
+		c.Unread = c.Facets == nil
 	case (c.Status == report.Undetermined || compared) && slices.ContainsFunc(list, detect.Forwards): // others only use a library
 		c.Slots = map[string]string{}
 		for _, slot := range slots(list...) {
