@@ -20,7 +20,7 @@ You need no programming experience, only a terminal: Terminal on macOS and Linux
 
 ```
 cd ~/Downloads
-mv rwa-watch_v1.3.0_macos_arm64 rwa-watch
+mv rwa-watch_v1.3.1_macos_arm64 rwa-watch
 chmod +x rwa-watch
 xattr -c rwa-watch
 ```
@@ -32,7 +32,7 @@ On Windows, run in PowerShell:
 
 ```
 cd ~\Downloads
-ren rwa-watch_v1.3.0_windows_amd64.exe rwa-watch.exe
+ren rwa-watch_v1.3.1_windows_amd64.exe rwa-watch.exe
 ```
 
 Windows can warn about an unknown publisher, because the program is not signed with a Windows certificate.
@@ -293,7 +293,7 @@ On Windows, run these lines and compare the hash with the one in the list; capit
 ```
 cd ~\Downloads
 Get-Content SHA256SUMS
-Get-FileHash rwa-watch_v1.3.0_windows_amd64.exe
+Get-FileHash rwa-watch_v1.3.1_windows_amd64.exe
 ```
 
 The release workflow also signs the files with a GitHub build attestation. With the [GitHub CLI](https://cli.github.com):
