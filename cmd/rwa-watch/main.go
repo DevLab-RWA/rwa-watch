@@ -267,7 +267,10 @@ func (a *app) serve(ctx context.Context) error {
 		return err
 	}
 	metrics := &watch.Metrics{}
+	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	defer wg.Wait() // the state file stays locked until the last check ends
+	defer cancel()
 	if a.config.Metrics != "" {
 		listener, err := net.Listen("tcp", a.config.Metrics)
 		if err != nil {
