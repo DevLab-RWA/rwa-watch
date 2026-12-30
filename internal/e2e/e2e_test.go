@@ -102,7 +102,7 @@ func start(t *testing.T) *world {
 		w.at[name] = deployed.FindStringSubmatch(out)[1]
 	}
 	log := command(t, platform, []string{"AUDITOR=" + w.at["Auditor"], "COMPLIANCE_OPERATOR=" + operator, "AUDITOR_CHANGE_DELAY=3600"},
-		"forge", "script", "script/Deploy.s.sol:Deploy", "--rpc-url", w.url, "--broadcast", "--non-interactive", "-vv")
+		"forge", "script", "script/Deploy.s.sol:Deploy", "--rpc-url", w.url, "--broadcast", "--slow", "--non-interactive", "-vv")
 	for _, name := range []string{"token", "compliance", "supplyController", "vault", "redemptionEscrow", "quoteToken"} {
 		m := regexp.MustCompile("(?m)^ *" + name + " +(0x[0-9a-fA-F]{40})").FindStringSubmatch(log)
 		if m == nil {
